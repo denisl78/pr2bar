@@ -7,6 +7,17 @@ import WebKit
 enum MenuBarApp {
     private static var delegate: AppDelegate?
 
+    /// What the app was called before version 1.3.
+    nonisolated static let oldIdentifiers = ["io.github.idanso.prtracker", "local.prtracker.menubar"]
+
+    /// Quits a copy of the old app, so its list can be taken over.
+    static func retireOldApp() {
+        let old = oldIdentifiers.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+        old.forEach { _ = $0.terminate() }
+        let end = Date().addingTimeInterval(5)
+        while Date() < end, old.contains(where: { kill($0.processIdentifier, 0) == 0 }) { usleep(100_000) }
+    }
+
     static func start(store: Store) {
         let app = NSApplication.shared
         // From a disk image, or the temporary place macOS runs unmoved downloads from, the path changes
@@ -16,8 +27,8 @@ enum MenuBarApp {
             app.setActivationPolicy(.accessory)
             app.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.messageText = "Move PR Tracker to Applications first"
-            alert.informativeText = "In Finder, drag PR Tracker into the Applications folder, then open it from there."
+            alert.messageText = "Move pr2bar to Applications first"
+            alert.informativeText = "In Finder, drag pr2bar into the Applications folder, then open it from there."
             alert.runModal()
             return
         }
@@ -105,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         let main = NSMenu()
         let appItem = NSMenuItem(), editItem = NSMenuItem()
         let appMenu = NSMenu(), edit = NSMenu(title: "Edit")
-        appMenu.addItem(withTitle: "Quit PR Tracker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit pr2bar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -121,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = statusItem.button else { return }
-        let image = NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: "PR Tracker")
+        let image = NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: "pr2bar")
         image?.isTemplate = true
         button.image = image
         button.imagePosition = .imageLeading
@@ -169,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
             let menu = NSMenu()
             menu.addItem(withTitle: "Check Now", action: #selector(checkNow), keyEquivalent: "").target = self
             menu.addItem(.separator())
-            menu.addItem(withTitle: "Quit PR Tracker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+            menu.addItem(withTitle: "Quit pr2bar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
             statusItem.menu = menu
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
@@ -260,7 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         let s = state()
         let ready = s.prs.filter { $0.snapshot?.status == .ready }.count
         statusItem.button?.title = ready > 0 ? " \(ready)" : ""
-        statusItem.button?.toolTip = ready > 0 ? "\(ready) ready to merge" : "PR Tracker"
+        statusItem.button?.toolTip = ready > 0 ? "\(ready) ready to merge" : "pr2bar"
         push()
         if let asked = s.refreshRequestedAt, asked > (handledRequest ?? .distantPast) {
             handledRequest = asked
@@ -436,10 +447,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     private func copyMCP(asCommand: Bool) {
         let path = Bundle.main.executablePath ?? ""
         if asCommand {
-            copy("claude mcp add --scope user pr-tracker -- \"\(path)\" --mcp")
+            copy("claude mcp add --scope user pr2bar -- \"\(path)\" --mcp")
             toast("Copied. Paste it in Terminal.")
         } else {
-            let config = ["mcpServers": ["pr-tracker": ["command": path, "args": ["--mcp"]] as [String: Any]]]
+            let config = ["mcpServers": ["pr2bar": ["command": path, "args": ["--mcp"]] as [String: Any]]]
             let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             copy(data.flatMap { String(data: $0, encoding: .utf8) } ?? "")
             toast("Copied. Paste it in your tool's MCP settings.")

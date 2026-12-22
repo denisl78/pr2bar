@@ -17,12 +17,22 @@ final class Store {
 
     init(directory: URL? = nil) throws {
         if let directory { self.directory = directory }
-        else if let path = ProcessInfo.processInfo.environment["PRTRACKER_HOME"] { self.directory = URL(fileURLWithPath: path) }
+        else if let path = ProcessInfo.processInfo.environment["PR2BAR_HOME"] { self.directory = URL(fileURLWithPath: path) }
         else {
-            self.directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("PR Tracker")
+            self.directory = Self.locate(in: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
         }
         try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+    }
+
+    /// Before version 1.3 the app was called PR Tracker. Its folder is taken over the first time,
+    /// unless the old app is still running: then both use the old folder until it quits.
+    static func locate(in base: URL) -> URL {
+        let new = base.appendingPathComponent("pr2bar"), old = base.appendingPathComponent("PR Tracker")
+        let files = FileManager.default
+        guard !files.fileExists(atPath: new.path), files.fileExists(atPath: old.path) else { return new }
+        if isHeld(old.appendingPathComponent(".running").path) { return old }
+        do { try files.moveItem(at: old, to: new) } catch { return files.fileExists(atPath: new.path) ? new : old }
+        return new
     }
 
     private func load() throws -> AppState {
@@ -66,8 +76,10 @@ final class Store {
         return true
     }
 
-    var appIsRunning: Bool {
-        let fd = open(runningPath, O_RDWR)
+    var appIsRunning: Bool { Self.isHeld(runningPath) }
+
+    private static func isHeld(_ path: String) -> Bool {
+        let fd = open(path, O_RDWR)
         guard fd >= 0 else { return false }
         defer { close(fd) }
         if flock(fd, LOCK_EX | LOCK_NB) == 0 { flock(fd, LOCK_UN); return false }

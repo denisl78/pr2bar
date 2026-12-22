@@ -200,6 +200,26 @@ var many = AppState(); _ = many.add(PRLink.find(in: (1...20).map { "https://bitb
 expect(Refresher.interval(for: many), 360, "20 open pull requests slow the pace")
 expect(Refresher.interval(for: AppState()), 120, "default pace")
 
+// MARK: Taking over from PR Tracker
+func home(_ names: String...) throws -> URL {
+    let h = dir.appendingPathComponent(UUID().uuidString)
+    for n in names {
+        try FileManager.default.createDirectory(at: h.appendingPathComponent(n), withIntermediateDirectories: true)
+        try Store(directory: h.appendingPathComponent(n)).edit { s in _ = s.groupID(named: n) }
+    }
+    return h
+}
+func groups(_ h: URL) throws -> [String] { try Store(directory: Store.locate(in: h)).read().groups.map(\.name) }
+let oldOnly = try home("PR Tracker")
+expect(try groups(oldOnly), ["PR Tracker"], "the old list is taken over")
+expect(FileManager.default.fileExists(atPath: oldOnly.appendingPathComponent("PR Tracker").path), false, "the old folder is gone")
+expect(try groups(oldOnly), ["PR Tracker"], "and it is still there the next time")
+expect(try groups(home("PR Tracker", "pr2bar")), ["pr2bar"], "an existing new list is never replaced")
+expect(Store.locate(in: dir.appendingPathComponent("none")).lastPathComponent, "pr2bar", "a new user gets the new folder")
+let busy = try home("PR Tracker"), oldApp = try Store(directory: busy.appendingPathComponent("PR Tracker"))
+expect(oldApp.claimRunning(), true, "old app runs")
+expect(Store.locate(in: busy).lastPathComponent, "PR Tracker", "the list isn't moved while the old app runs")
+
 // MARK: Two writers at once
 try store.edit { $0 = AppState() }
 DispatchQueue.concurrentPerform(iterations: 60) { i in

@@ -1,8 +1,8 @@
-# PR Tracker
+# pr2bar
 
 Follow your pull requests from the Mac menu bar: what's ready to merge, what's blocked, and why.
 
-![PR Tracker in light and dark mode](docs/screenshot.png)
+![pr2bar in light and dark mode](docs/screenshot.png)
 
 - **Group** related pull requests by piece of work, even across repos
 - **See why** a pull request can't be merged: approvals, builds, open tasks, conflicts
@@ -16,14 +16,14 @@ Follow your pull requests from the Mac menu bar: what's ready to merge, what's b
 
 Needs macOS 13 or later.
 
-**Download:** get the `.dmg` from [Releases](https://github.com/idanso/pr-tracker/releases) and drag PR Tracker to
+**Download:** get the `.dmg` from [Releases](https://github.com/idanso/pr2bar/releases) and drag pr2bar to
 Applications. The app isn't notarized by Apple yet, so macOS blocks it the first time: try to open it once, then go to
 System Settings, Privacy & Security, and click **Open Anyway**.
 
 **Or build it yourself**, with Apple's command line tools (`xcode-select --install`):
 
-    git clone https://github.com/idanso/pr-tracker.git
-    cd pr-tracker
+    git clone https://github.com/idanso/pr2bar.git
+    cd pr2bar
     bash install.sh
 
 This puts the app in `~/Applications`. Run it again to update. `bash install.sh --remove` deletes the app but keeps
@@ -67,7 +67,7 @@ Rebuilding the app can make macOS ask once for Keychain access. Choose Always Al
 
 In Settings, copy the Claude Code command or the JSON config for other tools. It has the right path for your Mac, such as:
 
-    claude mcp add --scope user pr-tracker -- "/Applications/PR Tracker.app/Contents/MacOS/PRTracker" --mcp
+    claude mcp add --scope user pr2bar -- "/Applications/pr2bar.app/Contents/MacOS/pr2bar" --mcp
 
 Tools: `list_prs`, `add_prs`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
 The server only edits the list. It can't read your Bitbucket token or change anything in Bitbucket.
@@ -80,7 +80,7 @@ add, group and remove pull requests by itself as it works.
 ## How it works
 
 - The app only reads from Bitbucket, except when you confirm a merge. The MCP server can't merge.
-- Tokens are in the login Keychain. The list is in `~/Library/Application Support/PR Tracker/prs.json`.
+- Tokens are in the login Keychain. The list is in `~/Library/Application Support/pr2bar/prs.json`.
 - Cloud merge checks come from Bitbucket's mergeability endpoint; Data Center ones from the `/merge` endpoint.
 - Merged and declined pull requests are no longer polled. With more than about 6 open pull requests, checks slow
   down a little to stay well inside Bitbucket Cloud's hourly request limit.
@@ -92,13 +92,24 @@ add, group and remove pull requests by itself as it works.
 
     bash make-dmg.sh
 
-This makes `PR-Tracker-<version>.dmg` for Apple silicon and, where Apple's tools allow it, Intel Macs. It contains no
+This makes `pr2bar-<version>.dmg` for Apple silicon and, where Apple's tools allow it, Intel Macs. It contains no
 tokens, links or settings. Each person adds their own Bitbucket token.
 
 Without an Apple Developer ID, macOS asks each person to approve the app once; the steps are in the disk image.
 With one, this avoids the approval:
 
     SIGN_ID="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=profile bash make-dmg.sh
+
+## Coming from PR Tracker
+
+pr2bar was called PR Tracker up to version 1.2. It takes over your list and tokens the first time it opens. macOS asks
+to use the saved token: choose Always Allow. Then turn on Open at login again in Settings if you use it, delete the old
+app, and connect the MCP server again under its new name:
+
+    claude mcp remove --scope user pr-tracker
+
+Then run the command from pr2bar's Settings. If you use the Claude Code instructions, replace `pr-tracker` with `pr2bar`
+in `~/.claude/CLAUDE.md` and `~/.claude/settings.json`.
 
 ## Not affiliated
 
