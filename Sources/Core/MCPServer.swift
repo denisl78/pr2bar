@@ -36,7 +36,7 @@ final class MCPServer {
             let asked = params["protocolVersion"] as? String ?? ""
             return ok(["protocolVersion": known.contains(asked) ? asked : known.last!,
                        "capabilities": ["tools": [String: Any]()],
-                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.4.0"],
+                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.5.0"],
                        "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Only Bitbucket is supported for now. After opening a pull request for the user, offer to add it with add_prs."])
         case "ping": return ok([:])
         case "tools/list": return ok(["tools": Self.tools])
@@ -153,12 +153,12 @@ final class MCPServer {
 
         case "link_session":
             let given = try refs()
-            guard let session else { throw ToolError(message: "This isn't a session pr2bar can open. It works in Claude Code, and in agents running inside Orca.") }
+            guard let session else { throw ToolError(message: "This isn't a session pr2bar can open. It works in Claude Code, and in agents running inside Orca or T3 Code.") }
             return try store.edit { state in
                 let (keys, missing) = tracked(state, given)
                 guard !keys.isEmpty else { throw ToolError(message: "Not tracked: \(missing.joined(separator: ", "))") }
                 for i in state.prs.indices where keys.contains(state.prs[i].key) { state.prs[i].session = session }
-                var out: [String: Any] = ["linked": keys.count, "opens_in": session.inOrca ? "Orca" : "a terminal, with a copied command"]
+                var out: [String: Any] = ["linked": keys.count, "opens_in": session.appName ?? "a terminal, with a copied command"]
                 if !missing.isEmpty { out["not_tracked"] = missing }
                 return out
             }
