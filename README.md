@@ -18,18 +18,22 @@ Follow your pull requests from the Mac menu bar: what's ready to merge, what's b
 
 Needs macOS 13 or later.
 
-**Download:** get the `.dmg` from [Releases](https://github.com/idanso/pr2bar/releases) and drag pr2bar to
-Applications. The app isn't notarized by Apple yet, so macOS blocks it the first time: try to open it once, then go to
-System Settings, Privacy & Security, and click **Open Anyway**.
+**One line in Terminal** builds the newest version on your Mac. It needs Apple's command line tools
+(`xcode-select --install`):
 
-**Or build it yourself**, with Apple's command line tools (`xcode-select --install`):
+    curl -fsSL https://raw.githubusercontent.com/idanso/pr2bar/master/get.sh | bash
 
-    git clone https://github.com/idanso/pr2bar.git
-    cd pr2bar
-    bash install.sh
+You can [read the script](get.sh) first. The app goes in `~/Applications`, and later versions install with one click from
+the app.
 
-This puts the app in `~/Applications`. Run it again to update. `bash install.sh --remove` deletes the app but keeps
-your list and tokens.
+**Or download** the `.dmg` from [Releases](https://github.com/idanso/pr2bar/releases) and drag pr2bar to Applications. The
+app isn't notarized by Apple yet, so macOS blocks it the first time: try to open it once, then go to System Settings,
+Privacy & Security, and click **Open Anyway**.
+
+**From a clone:** `bash install.sh` builds and installs it. `bash install.sh --remove` deletes the app but keeps your list
+and tokens.
+
+The first time it opens, a short guide connects Bitbucket and your coding agents.
 
 ## Connect Bitbucket
 
@@ -65,6 +69,13 @@ Rebuilding the app can make macOS ask once for Keychain access. Choose Always Al
 | Grey cross | Declined |
 | Grey question mark | Bitbucket couldn't say |
 
+## Coding agents
+
+In Settings, click **Set up** next to an agent. pr2bar adds its MCP server and instructions, and for Claude Code the
+permissions, and shows which files that changes. It supports Claude Code, Codex, GitHub Copilot, Cursor, Gemini CLI,
+Windsurf and the Claude desktop app. Everything else in those files stays as it is, each file is copied to
+`<name>.pr2bar-backup` first, and **Remove** takes out only what pr2bar added.
+
 ## MCP server
 
 In Settings, copy the Claude Code command or the JSON config for other tools. It has the right path for your Mac, such as:
@@ -99,6 +110,7 @@ add, group and remove pull requests by itself as it works.
 - The app only reads from Bitbucket, except when you confirm a merge. The MCP server can't merge.
 - Tokens are in the login Keychain. The list is in `~/Library/Application Support/pr2bar/prs.json`.
 - Cloud merge checks come from Bitbucket's mergeability endpoint; Data Center ones from the `/merge` endpoint.
+- Once a day it asks GitHub for the newest version. You can turn that off in Settings.
 - Merged and declined pull requests are no longer polled. With more than about 6 open pull requests, checks slow
   down a little to stay well inside Bitbucket Cloud's hourly request limit.
 

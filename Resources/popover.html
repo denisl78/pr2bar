@@ -124,6 +124,24 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 .sec h2 { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
 .sec p { color: var(--second); font-size: 12px; margin-bottom: 8px; }
 .sec code { font: 11px ui-monospace, Menlo, monospace; user-select: text; -webkit-user-select: text; }
+.sec h2.row2 { display: flex; align-items: center; } .sec h2.row2 span { flex: 1; }
+.agent { display: flex; gap: 8px; padding: 6px 0; align-items: flex-start; }
+.agent > svg { margin-top: 2px; }
+.agent .body { flex: 1; min-width: 0; }
+.agent .body p { margin: 1px 0 0; font-size: 11.5px; overflow-wrap: anywhere; }
+.agent .btn { height: 23px; font-size: 12px; flex: none; }
+.agent .link { flex: none; font-size: 12px; margin-top: 2px; }
+.agent .err { margin: 2px 0 0; font-size: 11.5px; overflow-wrap: anywhere; }
+.links { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; }
+.step { display: flex; gap: 10px; padding: 11px 14px; border-top: 1px solid var(--line); }
+.step:first-child { border-top: 0; }
+.step .n { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: 50%; font-size: 12px; font-weight: 600; box-shadow: inset 0 0 0 1.5px var(--line); color: var(--second); }
+.step.now .n { background: var(--focus); color: var(--cut); box-shadow: none; }
+.step .body { flex: 1; min-width: 0; }
+.step h2 { font-size: 13px; font-weight: 600; line-height: 20px; width: 100%; text-align: left; }
+.step.later h2 { font-weight: 400; color: var(--second); }
+.step p { color: var(--second); font-size: 12px; margin: 2px 0 8px; }
+.step .acct .who { display: none; }
 .acct + .acct { margin-top: 14px; }
 .acct .who { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
 .acct .who span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -155,6 +173,7 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
       <select id="target" aria-label="Group for new pull requests"></select>
     </div>
     <div class="note" id="note" hidden></div>
+    <div class="note" id="unote" hidden></div>
   </div>
   <div id="scroll"><div id="list"></div></div>
 </div>
@@ -226,6 +245,7 @@ const expanded = new Set();
 let asking = null;                     // the merge waiting for its second click
 const merging = new Set(), mergeProblem = {};
 let renaming = null, inSettings = false, naming = false;
+let page = "settings", openStep = null, guideOffered = false;   // the other pages: settings and the first-run guide
 
 const statusOf = p => p.snapshot?.status || "unknown";
 const ORDER = { ready: 0, conflict: 1, blocked: 2, running: 3, unknown: 4, draft: 5, merged: 6, declined: 7 };
@@ -372,9 +392,21 @@ function render() {
   const missing = model.connections.find(c => !c.connected && c.needed);
   $("note").hidden = !missing;
   if (missing) $("note").replaceChildren(h("span", {}, `Add a token for ${missing.host} to see statuses.`), h("button", { class: "link", onclick: showSettings }, "Add token"));
+  updateNote();
   if (wasTyping) $("paste").focus();
   $("scroll").scrollTop = top;
   footer(); fit();
+}
+function updateParts(u) {
+  if (u.installing) return [h("span", {}, "Updating. pr2bar reopens by itself in a minute.")];
+  return [h("span", {}, u.problem || `Version ${u.version} is available.`),
+    u.problem && h("button", { class: "link", onclick: () => send("openUpdateLog") }, "Open log"),
+    !u.problem && h("button", { class: "link", onclick: () => send("openRelease") }, "What's new"),
+    h("button", { class: "link", onclick: () => send(u.installable ? "installUpdate" : "openRelease") }, u.problem ? "Try again" : u.installable ? "Update" : "Download")].filter(Boolean);
+}
+function updateNote() {
+  $("unote").hidden = !model.update;
+  if (model.update) $("unote").replaceChildren(...updateParts(model.update));
 }
 function footer() {
   const merged = model.prs.filter(p => statusOf(p) === "merged").length;
@@ -396,6 +428,7 @@ const noLinks = text => /github\.com\/[^\s]+\/pull\/\d+|\/merge_requests\/\d+/i.
   ? "Only Bitbucket pull requests are supported for now." : "No supported pull request links found.";
 function setTarget(id) { target = id; naming = false; render(); }
 function add(text) {
+  if (inSettings) openStep = null;
   if (/\/pull-requests\/\d+/i.test(text)) { send("add", { text, groupID: target }); $("paste").value = ""; return true; }
   return false;
 }
@@ -413,10 +446,10 @@ $("target").addEventListener("change", e => {
 });
 // ⌘V anywhere on the main view adds links, whichever field has the focus.
 document.addEventListener("paste", e => {
-  if (inSettings) return;
+  if (inSettings && page !== "guide") return;
   const text = [e.clipboardData.getData("text/plain"), e.clipboardData.getData("text/html")].find(t => /\/pull-requests\/\d+/i.test(t));
   if (text) { e.preventDefault(); if (naming) { naming = false; render(); } add(text); }
-  else if (document.activeElement === $("paste") && !naming) { e.preventDefault(); app.toast(noLinks(e.clipboardData.getData("text/plain"))); }
+  else if (!inSettings && document.activeElement === $("paste") && !naming) { e.preventDefault(); app.toast(noLinks(e.clipboardData.getData("text/plain"))); }
 });
 document.addEventListener("mouseup", () => setTimeout(() => {
   if (!inSettings && document.activeElement === document.body && !getSelection().toString()) $("paste").focus();
@@ -429,8 +462,12 @@ document.addEventListener("contextmenu", e => { if (!e.target.closest("input")) 
 
 // Settings
 const editing = {}, problems = {}, saving = {};
-function showSettings() { closeMenu(); inSettings = true; $("home").style.display = "none"; $("settings").hidden = false; renderSettings(); }
-function hideSettings() { inSettings = false; $("settings").hidden = true; $("home").style.display = "contents"; render(); $("paste").focus(); }
+function showSettings() { showPage("settings"); }
+function showGuide() { openStep = null; showPage("guide"); }
+function showPage(name) { closeMenu(); send("checkAgents"); page = name; inSettings = true; $("home").style.display = "none"; $("settings").hidden = false; renderSettings(); $("sscroll").scrollTop = 0; }
+function hideSettings() {
+  if (page === "guide" && model.guide) { model.guide = false; send("guideDone"); }
+  inSettings = false; $("settings").hidden = true; $("home").style.display = "contents"; render(); $("paste").focus(); }
 function account(c) {
   const form = !c.connected || editing[c.host];
   const head = h("div", { class: "who" }, svg(14, 16, c.connected ? MARK.merged : MARK.draft, c.connected ? "merged" : "draft"),
@@ -456,21 +493,81 @@ function account(c) {
       c.connected && h("button", { class: "btn", onclick: () => { delete editing[c.host]; delete problems[c.host]; renderSettings(); } }, "Cancel"),
       c.cloud && h("button", { class: "link", onclick: () => send("openTokenPage") }, "Create a token")));
 }
+// Coding agents
+const and = list => list.length < 2 ? list.join("") : list.slice(0, -1).join(", ") + " and " + list.at(-1);
+function agentRow(a) {
+  const ready = !a.todo.length && !a.problem, busy = model.busyAgents?.includes(a.id), fresh = model.restartAgents?.includes(a.id);
+  const text = busy ? "Working" : ready
+    ? (fresh ? `Set up. Restart ${a.name} to use it.` : "Set up")
+    : `${a.done.length ? "Adds or updates" : "Adds"} the ${and(a.todo)} in ${and(a.files)}`;
+  return h("div", { class: "agent" }, svg(14, 16, ready ? MARK.merged : MARK.draft, ready ? "merged" : "draft"),
+    h("div", { class: "body" }, h("div", {}, a.name), a.problem ? h("div", { class: "err", role: "alert" }, a.problem) : h("p", {}, text),
+      ready && a.pasteInstructions && h("p", {}, "Its instructions go in the app's own rules. ", h("button", { class: "link", style: "margin:0", onclick: () => send("copyInstructions") }, "Copy instructions"))),
+    !busy && !ready && h("button", { class: "btn", onclick: () => send("setUpAgents", { ids: [a.id] }) }, a.problem ? "Try again" : a.done.length ? "Update" : "Set up"),
+    !busy && ready && h("button", { class: "link", onclick: () => send("removeAgent", { id: a.id }) }, "Remove"));
+}
+function agentList() {
+  if (!model.agents) return [h("p", {}, "Looking for your coding agents")];
+  if (!model.agents.length) return [h("p", {}, "No coding agents found on this Mac.")];
+  const open = model.agents.filter(a => a.todo.length && !a.problem && !model.busyAgents?.includes(a.id));
+  return [...model.agents.map(agentRow), open.length > 1 && h("div", { class: "btns", style: "margin-top:6px" },
+    h("button", { class: "btn go", onclick: () => send("setUpAgents", { ids: open.map(a => a.id) }) }, "Set up all"))].filter(Boolean);
+}
+const otherAgents = () => h("div", { class: "links" },
+  h("button", { class: "link", onclick: () => send("copyMCP", { kind: "json" }) }, "Copy JSON config"),
+  h("button", { class: "link", onclick: () => send("copyMCP", { kind: "command" }) }, "Copy Claude Code command"),
+  h("button", { class: "link", onclick: () => send("copyInstructions") }, "Copy instructions"));
+const toggle = (label, on, action) => h("label", { class: "opt" }, h("span", {}, label), h("input", { type: "checkbox", checked: on, onchange: e => send(action, { on: e.target.checked }) }));
+
+// The first-run guide
+function renderGuide() {
+  const connected = model.connections.some(c => c.connected), agents = !!model.agents && model.agents.every(a => !a.todo.length || a.problem), added = model.prs.length > 0;
+  const done = [connected, agents, added];
+  const now = openStep ?? done.indexOf(false);
+  const step = (i, title, summary, body) => {
+    const el = h("div", { class: "step " + (i === now ? "now" : "later") },
+      done[i] ? svg(20, 16, MARK.merged, "merged") : h("span", { class: "n" }, String(i + 1)),
+      h("div", { class: "body" }, h("button", { style: "display:block;width:100%", "aria-expanded": String(i === now), onclick: () => { openStep = i === now ? -1 : i; renderSettings(); } }, h("h2", {}, done[i] ? summary : title)), i === now && body()));
+    return el;
+  };
+  const next = i => h("div", { class: "links" }, h("button", { class: "link", onclick: () => { openStep = i + 1; renderSettings(); } }, done[i] ? "Next" : "Skip for now"));
+  $("shead").replaceChildren(h("span", { style: "padding-left:6px" }, "Set up pr2bar"));
+  $("sbody").replaceChildren(
+    step(0, "Connect Bitbucket", "Bitbucket is connected", () => [...model.connections.map(account),
+      !connected && h("p", { style: "margin-top:8px" }, "Using your company's own Bitbucket server? Go to step 3 and paste a link from it first."), next(0)].filter(Boolean)),
+    step(1, "Connect your coding agents", model.agents?.length ? "Your agents are connected" : "No coding agents on this Mac", () => [h("p", {}, "They can then add the pull requests they create by themselves. Each file is backed up first."), ...agentList(), next(1)]),
+    step(2, "Add your first pull request", "You're tracking pull requests", () => {
+      const field = h("input", { class: "in", placeholder: "Paste a pull request link", "aria-label": "Pull request link", onkeydown: e => { if (e.key === "Enter" && !add(field.value)) app.toast(noLinks(field.value)); } });
+      return [h("p", {}, "Copy a link, or a whole message with several, and press ⌘V."), field];
+    }),
+    h("div", { class: "sec" }, toggle("Open pr2bar at login", model.launchAtLogin, "setLogin"),
+      h("div", { class: "opt" }, h("span", {}, "Get a notification when a status changes"), h("button", { class: "btn", onclick: () => send("testNotification") }, "Send a test")),
+      model.notificationsBlocked && blockedNote(),
+      h("div", { class: "btns", style: "margin-top:8px" }, h("button", { class: "btn" + (done.every(Boolean) ? " go" : ""), onclick: hideSettings }, done.every(Boolean) ? "Done" : "Finish later"))));
+  footer(); fit();
+}
+const blockedNote = () => h("p", {}, "macOS is blocking notifications for this app. ", h("button", { class: "link", onclick: () => send("openNotificationSettings") }, "Open System Settings"));
+
 function renderSettings() {
+  if (page === "guide") return renderGuide();
   const st = model.settings;
   $("shead").replaceChildren(iconButton(I.back, "Back", hideSettings), "Settings");
   $("sbody").replaceChildren(
     h("div", { class: "sec" }, h("h2", {}, "Bitbucket"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes in Bitbucket unless you confirm a merge."), model.connections.map(account)),
-    h("div", { class: "sec" }, h("h2", {}, "Claude and other AI tools"),
-      h("p", {}, "Connect the built-in MCP server so your assistant can add, move and remove pull requests here."),
-      h("div", { class: "btns" }, h("button", { class: "btn", onclick: () => send("copyMCP", { kind: "command" }) }, "Copy Claude Code command"),
-        h("button", { class: "btn", onclick: () => send("copyMCP", { kind: "json" }) }, "Copy JSON config"))),
+    h("div", { class: "sec" }, h("h2", {}, "Coding agents"),
+      h("p", {}, "Let them add, move and remove pull requests here. Each file is backed up before it changes."),
+      agentList(), h("p", { style: "margin:10px 0 0" }, "For another tool, set it up by hand:"), otherAgents()),
     h("div", { class: "sec" }, h("h2", {}, "Preferences"),
       h("label", { class: "opt" }, h("span", {}, "Check every"), h("select", { onchange: e => send("setInterval", { seconds: +e.target.value }) },
         [[60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"]].map(([v, t]) => h("option", { value: v, selected: v === st.intervalSeconds }, t)))),
-      h("label", { class: "opt" }, h("span", {}, "Notify me when a status changes"), h("input", { type: "checkbox", checked: st.notifications, onchange: e => send("setNotifications", { on: e.target.checked }) })),
-      model.notificationsBlocked && st.notifications && h("p", {}, "macOS is blocking notifications for this app. ", h("button", { class: "link", onclick: () => send("openNotificationSettings") }, "Open System Settings")),
-      h("label", { class: "opt" }, h("span", {}, "Open at login"), h("input", { type: "checkbox", checked: model.launchAtLogin, onchange: e => send("setLogin", { on: e.target.checked }) }))));
+      toggle("Notify me when a status changes", st.notifications, "setNotifications"),
+      model.notificationsBlocked && st.notifications && blockedNote(),
+      toggle("Open at login", model.launchAtLogin, "setLogin")),
+    h("div", { class: "sec" }, h("h2", {}, `Version ${model.version || ""}`),
+      model.update && h("div", { class: "note", style: "margin:4px 0 6px" }, updateParts(model.update)),
+      model.update?.installable && !model.update.installing && h("p", {}, "It is built on this Mac, like the first install. macOS may ask about your saved token afterwards: choose Always Allow."),
+      toggle("Check for new versions once a day", model.checkForUpdates, "setUpdates"),
+      h("div", { class: "links" }, h("button", { class: "link", onclick: () => send("checkUpdate") }, "Check now"), h("button", { class: "link", onclick: showGuide }, "Open the setup guide"))));
   footer(); fit();
 }
 
@@ -478,8 +575,10 @@ let toastTimer;
 const app = {
   update(next) {
     const drafts = Object.fromEntries(model.connections.map(c => [c.host, c.draftEmail]));
+    drafts.count = model.prs.length;
     model = next; model.connections.forEach(c => c.draftEmail = drafts[c.host]);
-    if (inSettings) { if (["INPUT", "SELECT"].includes(document.activeElement?.tagName) && document.activeElement.type !== "checkbox") footer(); else renderSettings(); }
+    if (model.guide && !guideOffered) { guideOffered = true; showGuide(); return; }
+    if (inSettings) { if (["INPUT", "SELECT"].includes(document.activeElement?.tagName) && document.activeElement.type !== "checkbox" && !(page === "guide" && model.prs.length > drafts.count)) footer(); else renderSettings(); }
     else if (!renaming) render();
   },
   target(id) { target = id; render(); $("paste").focus(); },
@@ -503,7 +602,7 @@ const app = {
     mergeProblem[key] = { text, resume: !!model.prs.find(p => p.key === key)?.session?.claudeSession };
     render();
   },
-  opened() { lastHeight = 0; if (inSettings) renderSettings(); else { render(); $("paste").focus(); } },
+  opened() { lastHeight = 0; if (inSettings) { send("checkAgents"); renderSettings(); } else { render(); $("paste").focus(); } },
 };
 window.app = app;
 render();

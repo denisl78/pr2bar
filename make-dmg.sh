@@ -32,7 +32,7 @@ xcrun lipo -create "${BUILT[@]}" -output "$BIN" >> "$LOG" 2>&1 || fail "Could no
 xcrun strip -x "$BIN" >> "$LOG" 2>&1
 
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-cp Resources/popover.html Resources/AppIcon.icns "$APP/Contents/Resources/"
+cp Resources/popover.html Resources/agent-instructions.md Resources/AppIcon.icns get.sh "$APP/Contents/Resources/"
 cp "Resources/How to install.txt" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 xattr -cr "$APP"

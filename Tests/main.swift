@@ -286,6 +286,107 @@ try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: 
 let real = Orca.command(at: script.path, timeout: 1)
 expect(real(["ok"])?["result"]["n"].int, 2, "runs a real command"); expect(real(["bad"])?.exists, nil, "a failure is nil"); expect(real(["slow"])?.exists, nil, "a stuck command is stopped")
 
+// MARK: Editing other tools' settings
+func json(_ text: String, _ change: (inout JSONText) throws -> Void) -> String {
+    do { var j = try JSONText(text); try change(&j); _ = try JSONText(j.text); return j.text } catch { return "ERROR" }
+}
+let commented = """
+{
+    // my servers
+    "servers": {
+        "a": { "command": "x" }, /* old */
+    },
+    "z": [1, -2.5e3, true, null],
+}
+
+"""
+expect(json(commented) { try $0.set(["servers", "b"], to: "2") }, commented.replacingOccurrences(of: "{ \"command\": \"x\" },", with: "{ \"command\": \"x\" },\n        \"b\": 2,"), "comments and commas survive")
+expect(json(commented) { try $0.set(["servers", "b"], to: "2"); try $0.remove(["servers", "b"]) }, commented, "removing puts it back")
+expect(json("") { try $0.set(["m", "p"], to: "{}") }, "{\n  \"m\": {\"p\": {}}\n}\n", "an empty file")
+expect(json("{\"a\":1}") { try $0.set(["b"], to: "2") }, "{\"a\":1, \"b\": 2}", "a one-line file stays on one line")
+expect(json("{\n  \"m\": {}\n}") { try $0.set(["m", "p"], to: "1") }, "{\n  \"m\": {\n    \"p\": 1\n  }\n}", "an empty object")
+expect(json("{\"m\": {\"p\": {\"command\": \"old\", \"env\": {\"A\": \"}\"}}}}") { try $0.set(["m", "p", "command"], to: "\"new\"") },
+       "{\"m\": {\"p\": {\"command\": \"new\", \"env\": {\"A\": \"}\"}}}}", "other values are kept")
+expect(json("{\"l\": [\"x\"]}") { try $0.add(["x", "y"], to: ["l"]) }, "{\"l\": [\"x\", \"y\"]}", "only what is missing is added")
+expect(json("{\"l\": [\"x\", \"y\", \"z\"]}") { try $0.remove(["x", "z"], from: ["l"]) }, "{\"l\": [\"y\"]}", "and only that is removed")
+expect(json("{\"a\": \"q\\\"}\", \"b\": 1}") { try $0.remove(["b"]) }, "{\"a\": \"q\\\"}\"}", "quotes inside text")
+for bad in ["{\"a\": }", "{\"a\": 1", "[1]", "{} x", "{\"a\" 1}", "{\"a\": 1 \"b\": 2}", "{\"a\": \"x\n\"}"] { expect(json(bad) { _ in }, "ERROR", "refuses \(bad)") }
+expect(json("{\"m\": []}") { try $0.set(["m", "p"], to: "1") }, "ERROR", "a list where an object belongs")
+
+let toml = "model = \"x\"\n\n[mcp_servers.other]\ncommand = \"npx\"\n\n[projects.\"/a\"]\ntrust_level = \"trusted\"\n"
+var codexText = try CodexText(toml, server: "pr2bar")
+codexText.setServer(command: "/A pp/pr2bar", extra: ["args = [\"--mcp\"]"])
+expect(codexText.text, toml + "\n[mcp_servers.pr2bar]\ncommand = \"/A pp/pr2bar\"\nargs = [\"--mcp\"]\n", "a Codex table is added at the end")
+expect(codexText.hasServer(command: "/A pp/pr2bar"), true, "and found"); expect(codexText.hasServer(command: "/other"), false, "with its own path")
+codexText.removeServer(); expect(codexText.text, toml, "and removed without a trace")
+var codexOld = try CodexText("[mcp_servers.\"pr2bar\"]\nargs = [\"--mcp\"]\ncommand = '/old'\n[mcp_servers.pr2bar.env]\nA = \"b\"\n[x]\ny = 1\n", server: "pr2bar")
+codexOld.setServer(command: "/new", extra: [])
+expect(codexOld.text, "[mcp_servers.\"pr2bar\"]\nargs = [\"--mcp\"]\ncommand = \"/new\"\n[mcp_servers.pr2bar.env]\nA = \"b\"\n[x]\ny = 1\n", "an existing table keeps its extras")
+codexOld.removeServer(); expect(codexOld.text, "[x]\ny = 1\n", "its sub-tables go with it")
+expect((try? CodexText("mcp_servers = { a = {} }", server: "pr2bar")) == nil, true, "inline servers are refused")
+
+// MARK: Setting up agents
+let person = dir.appendingPathComponent("home with space").path
+func file(_ p: String, _ text: String) throws {
+    let u = URL(fileURLWithPath: person + "/" + p)
+    try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try text.write(to: u, atomically: true, encoding: .utf8)
+}
+func text(_ p: String) -> String { (try? String(contentsOfFile: person + "/" + p, encoding: .utf8)) ?? "none" }
+var claudeCalls: [[String]] = [], claudeWorks = true
+let setup = AgentSetup(home: person, binary: "/Apps/pr2bar.app/pr2bar", instructions: "## pr2bar\nUse it.\n") { a in
+    claudeCalls.append(a)
+    guard claudeWorks else { return false }
+    try? file(".claude.json", a[1] == "add" ? "{\"mcpServers\": {\"pr2bar\": {\"command\": \"\(a[6])\"}}}" : "{\"mcpServers\": {}}")
+    return true
+}
+expect(setup.status().map(\.id), [], "no agents, nothing to show")
+try file(".claude/settings.json", "{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls)\"\n    ]\n  },\n  \"model\": \"opus\"\n}\n")
+try file(".codex/config.toml", toml); try file("dotfiles/AGENTS.md", "# Mine\n")
+try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: person + "/.codex/config.toml")
+try FileManager.default.createSymbolicLink(atPath: person + "/.codex/AGENTS.md", withDestinationPath: person + "/dotfiles/AGENTS.md")
+try file(".copilot/config.json", "{}"); try file(".cursor/mcp.json", commented)
+expect(setup.status().map(\.id), ["claude", "codex", "copilot", "cursor"], "finds the agents that are here")
+expect(setup.status()[0].todo, ["MCP server", "instructions", "permissions"], "says what it would add")
+expect(setup.status()[0].files, ["~/.claude.json", "~/.claude/CLAUDE.md", "~/.claude/settings.json"], "and where")
+let untouched = [".claude/settings.json", ".codex/config.toml", ".cursor/mcp.json", "dotfiles/AGENTS.md"].map(text)
+for a in setup.status() { try setup.setUp(a.id) }
+expect(setup.status().map(\.todo), [[], [], [], []], "all are set up")
+expect(claudeCalls, [["mcp", "add", "--scope", "user", "pr2bar", "--", "/Apps/pr2bar.app/pr2bar", "--mcp"]], "through the claude command")
+expect(text(".claude/settings.json").contains("\"Bash(ls)\",\n      \"mcp__pr2bar__list_prs\",\n"), true, "permissions join the list")
+expect(text(".claude/settings.json").contains("clear_merged"), false, "bulk tools are not allowed")
+expect(text("dotfiles/AGENTS.md"), "# Mine\n\n<!-- pr2bar:start -->\n## pr2bar\nUse it.\n<!-- pr2bar:end -->\n", "the linked file is changed, not the link")
+expect((try? FileManager.default.destinationOfSymbolicLink(atPath: person + "/.codex/AGENTS.md")) != nil, true, "the link stays")
+expect((try FileManager.default.attributesOfItem(atPath: person + "/.codex/config.toml")[.posixPermissions] as? NSNumber)?.intValue, 0o600, "file permissions stay")
+expect(text(".codex/config.toml.pr2bar-backup"), toml, "there is a backup")
+expect(JSONValue(data: Data(text(".copilot/mcp-config.json").utf8))["mcpServers"]["pr2bar"]["tools"].array.count, 1, "a new file is valid")
+let once = [".claude/settings.json", ".codex/config.toml", ".cursor/mcp.json", ".copilot/mcp-config.json"].map(text)
+for a in setup.status() { try setup.setUp(a.id) }
+expect([".claude/settings.json", ".codex/config.toml", ".cursor/mcp.json", ".copilot/mcp-config.json"].map(text), once, "doing it twice changes nothing")
+expect(claudeCalls.count, 1, "not even through claude")
+var moved = setup; moved.binary = "/New/pr2bar"; moved.instructions = "## pr2bar\nBetter.\n"
+expect(moved.status()[0].todo, ["MCP server", "instructions"], "a moved app and new instructions need an update")
+try moved.setUp("claude"); expect(claudeCalls.suffix(2).map { $0[1] }, ["remove", "add"], "the old entry is replaced")
+expect(text(".claude/CLAUDE.md"), "<!-- pr2bar:start -->\n## pr2bar\nBetter.\n<!-- pr2bar:end -->\n", "the block is replaced")
+for a in setup.status() { try setup.remove(a.id) }
+expect([".claude/settings.json", ".codex/config.toml", ".cursor/mcp.json", "dotfiles/AGENTS.md"].map(text), untouched, "removing restores every file")
+try file(".claude/CLAUDE.md", "## pr2bar\nMy own words.\n"); try setup.setUp("claude")
+expect(text(".claude/CLAUDE.md"), "## pr2bar\nMy own words.\n", "your own instructions are left alone")
+try setup.remove("claude"); claudeWorks = false
+expect((try? setup.setUp("claude")) == nil, true, "a failing claude command is reported")
+expect(text(".claude/settings.json"), untouched[0], "and then nothing else changes")
+try file(".cursor/mcp.json", "{ broken")
+expect(setup.status().last?.problem, "~/.cursor/mcp.json has something pr2bar can't edit safely, so nothing was changed.", "a broken file is named")
+expect((try? setup.setUp("cursor")) == nil, true, "and refused"); expect(text(".cursor/mcp.json"), "{ broken", "and untouched")
+let docs = try String(contentsOfFile: "docs/claude-code-instructions.md", encoding: .utf8), shipped = try String(contentsOfFile: "Resources/agent-instructions.md", encoding: .utf8)
+expect(docs.contains(shipped), true, "the page shows the same instructions as the app uses")
+try file(".local/bin/claude", "#!/bin/sh\n[ \"$2\" = ok ]\n"); try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: person + "/.local/bin/claude")
+expect(AgentSetup.claudeRunner(home: person)(["mcp", "ok"]), true, "runs the real command"); expect(AgentSetup.claudeRunner(home: person)(["mcp", "no"]), false, "and sees it fail")
+
+// MARK: Updates
+expect(["1.6.0", "1.6.1", "1.10.0", "2.0.0", "1.5.9"].map { Release(tag: "v" + $0)!.isNewer(than: "1.6.0") }, [false, true, true, true, false], "version order")
+expect(["1.6.0", "v1.6", "v1.6.0; rm", "v1.6.0\n", "latest"].map { Release(tag: $0) == nil }, [true, true, true, true, true], "odd tags are refused")
+
 // MARK: Two writers at once
 try store.edit { $0 = AppState() }
 DispatchQueue.concurrentPerform(iterations: 60) { i in

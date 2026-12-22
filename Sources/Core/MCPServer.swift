@@ -36,7 +36,7 @@ final class MCPServer {
             let asked = params["protocolVersion"] as? String ?? ""
             return ok(["protocolVersion": known.contains(asked) ? asked : known.last!,
                        "capabilities": ["tools": [String: Any]()],
-                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.5.0"],
+                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.6.0"],
                        "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Only Bitbucket is supported for now. After opening a pull request for the user, offer to add it with add_prs."])
         case "ping": return ok([:])
         case "tools/list": return ok(["tools": Self.tools])
