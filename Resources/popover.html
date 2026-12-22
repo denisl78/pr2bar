@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>PR Tracker</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --text: rgba(0,0,0,.86); --second: rgba(0,0,0,.56); --faint: rgba(0,0,0,.32);
+  --line: rgba(0,0,0,.1); --hover: rgba(0,0,0,.055); --field: rgba(255,255,255,.6); --menu: #f7f7f8;
+  --ready: #0a62cf; --running: #6b6b70; --blocked: #96590a; --conflict: #c22a1e; --merged: #1b7d36; --quiet: #6b6b70;
+  --focus: #0a62cf; --cut: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: rgba(255,255,255,.9); --second: rgba(255,255,255,.6); --faint: rgba(255,255,255,.34);
+    --line: rgba(255,255,255,.12); --hover: rgba(255,255,255,.08); --field: rgba(255,255,255,.08); --menu: #38383b;
+    --ready: #64adff; --running: #a3a3a8; --blocked: #f1b14a; --conflict: #ff7569; --merged: #4fce6c; --quiet: #a3a3a8;
+    --focus: #64adff; --cut: #1d1d1f;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; overflow: hidden; background: transparent; }
+body { font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Inter", "Helvetica Neue", sans-serif; color: var(--text);
+  display: flex; flex-direction: column; cursor: default; user-select: none; -webkit-user-select: none; }
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+svg { display: block; flex: none; }
+[hidden] { display: none !important; }
+
+/* paste field */
+.top { padding: 10px 10px 8px; }
+.paste { display: flex; align-items: center; height: 30px; border-radius: 7px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.paste:focus-within { box-shadow: inset 0 0 0 1.5px var(--focus); }
+.paste input { flex: 1; min-width: 0; height: 100%; padding: 0 9px; border: 0; background: none; outline: none; }
+.paste input::placeholder { color: var(--second); }
+.paste select { appearance: none; -webkit-appearance: none; border: 0; background: none; max-width: 128px; height: 100%; padding: 0 9px;
+  color: var(--second); font-size: 12px; border-left: 1px solid var(--line); text-overflow: ellipsis; outline-offset: -3px; }
+.note { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--second); }
+.note span { flex: 1; }
+
+/* list */
+#scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+#list { padding: 0 6px 6px; }
+.group { padding-bottom: 6px; border-radius: 8px; }
+.group.drop { background: var(--hover); box-shadow: inset 0 0 0 1.5px var(--focus); }
+.ghead { display: flex; align-items: center; height: 26px; padding: 0 4px 0 6px; gap: 4px; }
+.ghead .name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ghead .count { color: var(--second); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: 4px; }
+.ghead input { flex: 1; min-width: 0; font-weight: 600; background: var(--field); border: 0; border-radius: 4px; padding: 1px 4px; margin-left: -4px;
+  box-shadow: inset 0 0 0 1.5px var(--focus); outline: none; }
+.fill { flex: 1; }
+.chev { width: 16px; height: 16px; display: grid; place-items: center; color: var(--second); border-radius: 4px; }
+.chev svg { transition: transform .15s; }
+.chev.open svg { transform: rotate(90deg); }
+.icon { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 5px; color: var(--second); }
+.icon:hover { background: var(--hover); color: var(--text); }
+.dots { display: flex; gap: 3px; margin-left: 2px; }
+
+.pr { position: relative; border-radius: 7px; }
+.row { display: flex; align-items: flex-start; gap: 9px; padding: 5px 4px 6px 9px; border-radius: 7px; }
+.row:hover, .row:focus-within { background: var(--hover); }
+/* the branch line that ties a group's pull requests together */
+.pr:not(:last-child)::after { content: ""; position: absolute; left: 16.5px; top: 27px; bottom: -4px; width: 1px; background: var(--line); }
+.mark { width: 16px; height: 16px; margin-top: 2px; }
+.main { flex: 1; min-width: 0; text-align: left; border-radius: 4px; }
+.title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub { display: flex; gap: 6px; font-size: 11.5px; color: var(--second); white-space: nowrap; }
+.sub .num { flex: none; margin-left: -2px; margin-right: 2px; }
+.sub .repo { flex: 0 1 auto; min-width: 50px; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
+.sub .why { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.acts { display: none; align-items: center; }
+.row:hover .acts, .row:focus-within .acts { display: flex; }
+.merge { height: 22px; padding: 0 9px; margin-right: 3px; font-size: 12px; white-space: nowrap; }
+.confirm { display: flex; align-items: center; gap: 6px; padding: 1px 8px 8px 34px; }
+.confirm .q { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.confirm .btn { height: 23px; font-size: 12px; flex: none; }
+.problem { display: flex; gap: 8px; align-items: flex-start; padding: 0 10px 8px 34px; font-size: 12px; }
+.problem span { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--conflict); user-select: text; -webkit-user-select: text; }
+.problem .link { flex: none; }
+.done .title { color: var(--second); }
+.ready { color: var(--ready); } .running { color: var(--running); } .blocked { color: var(--blocked); }
+.conflict { color: var(--conflict); } .merged { color: var(--merged); } .draft, .declined, .unknown { color: var(--quiet); }
+
+.checks { padding: 2px 10px 9px 34px; font-size: 12px; }
+.check { display: flex; gap: 7px; padding: 2.5px 0; align-items: flex-start; }
+.check svg { margin-top: 2px; }
+.check .lab { flex: none; max-width: 60%; }
+.check .det { flex: 1; text-align: right; color: var(--second); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.check.bad .det { color: var(--text); }
+.meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; padding-top: 7px; border-top: 1px solid var(--line); color: var(--second); font-size: 11.5px; }
+.meta .branch { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
+.meta select { max-width: 130px; }
+
+.empty { padding: 26px 26px 30px; text-align: center; color: var(--second); }
+.empty b { display: block; color: var(--text); font-weight: 600; margin-bottom: 4px; }
+
+/* footer */
+.foot { display: flex; align-items: center; height: 32px; padding: 0 8px 0 13px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--second); gap: 2px; }
+.foot .fill { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.foot .link { margin-right: 6px; }
+.busy svg { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .busy svg { animation: none; opacity: .4; } .chev svg { transition: none; } }
+
+select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 2.8L4 5.3l2.5-2.5'/%3E%3C/svg%3E") !important; background-repeat: no-repeat !important; background-position: right 7px center !important; padding-right: 20px !important; }
+
+/* menu */
+.menu { position: fixed; z-index: 5; min-width: 176px; padding: 4px; border-radius: 8px; background: var(--menu); box-shadow: 0 0 0 .5px rgba(0,0,0,.25), 0 6px 20px rgba(0,0,0,.24); }
+.menu button { display: block; width: 100%; text-align: left; padding: 4px 9px; border-radius: 5px; }
+.menu button:hover, .menu button:focus-visible { background: var(--focus); color: #fff; outline: none; }
+@media (prefers-color-scheme: dark) { .menu button:hover, .menu button:focus-visible { color: #111; } }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 9px; }
+
+/* settings */
+.shead { display: flex; align-items: center; gap: 4px; padding: 9px 10px 5px 8px; font-weight: 600; }
+.sec { padding: 9px 14px 13px; border-top: 1px solid var(--line); }
+.sec:first-child { border-top: 0; }
+.sec h2 { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+.sec p { color: var(--second); font-size: 12px; margin-bottom: 8px; }
+.sec code { font: 11px ui-monospace, Menlo, monospace; user-select: text; -webkit-user-select: text; }
+.acct + .acct { margin-top: 14px; }
+.acct .who { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
+.acct .who span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.in { display: block; width: 100%; height: 27px; border: 0; border-radius: 6px; padding: 0 8px; margin-bottom: 6px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); outline: none; }
+.in:focus { box-shadow: inset 0 0 0 1.5px var(--focus); }
+.btns { display: flex; gap: 8px; align-items: center; }
+.btn { height: 25px; padding: 0 11px; border-radius: 6px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.btn:hover { background: var(--hover); }
+.btn.go { background: var(--focus); color: #fff; box-shadow: none; }
+@media (prefers-color-scheme: dark) { .btn.go { color: #0b1a2b; } }
+.btn:disabled { opacity: .5; }
+.link { color: var(--focus); } .link:hover { text-decoration: underline; }
+.err { color: var(--conflict); font-size: 12px; margin: 0 0 6px; }
+.opt { display: flex; align-items: center; min-height: 28px; gap: 8px; }
+.opt span { flex: 1; }
+.opt select, .meta select { appearance: none; -webkit-appearance: none; border: 0; border-radius: 5px; padding: 2px 8px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; text-overflow: ellipsis; }
+.opt input { width: 15px; height: 15px; accent-color: var(--focus); }
+
+#toast { position: fixed; left: 10px; right: 10px; bottom: 40px; z-index: 6; display: flex; gap: 10px; align-items: center; padding: 7px 11px; border-radius: 8px;
+  background: var(--menu); box-shadow: 0 0 0 .5px rgba(0,0,0,.25), 0 4px 14px rgba(0,0,0,.2); }
+#toast span { flex: 1; min-width: 0; }
+</style>
+</head>
+<body>
+<div id="home" style="display:contents">
+  <div class="top" id="top">
+    <div class="paste">
+      <input id="paste" type="text" autocomplete="off" spellcheck="false" aria-label="Pull request links">
+      <select id="target" aria-label="Group for new pull requests"></select>
+    </div>
+    <div class="note" id="note" hidden></div>
+  </div>
+  <div id="scroll"><div id="list"></div></div>
+</div>
+<div id="settings" style="display:contents" hidden>
+  <div class="shead" id="shead"></div>
+  <div id="sscroll" style="flex:1;min-height:0;overflow-y:auto"><div id="sbody"></div></div>
+</div>
+<div class="foot" id="foot"></div>
+<div id="toast" role="status" hidden></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const send = (action, data = {}) => window.webkit?.messageHandlers?.app
+  ? window.webkit.messageHandlers.app.postMessage({ action, ...data })
+  : (window.sent ||= []).push({ action, ...data });
+
+// Builds elements. Text always goes in as text, so a pull request title can never become markup.
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "value" || k === "checked" || k === "disabled") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...kids.flat().filter(x => x != null && x !== false));
+  return el;
+}
+function svg(size, box, inner, cls = "") {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 ${box} ${box}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+  return t.content.firstChild;
+}
+// Every status has its own shape as well as its own colour.
+const cut = 'stroke="var(--cut, #fff)"';
+const MARK = {
+  ready: `<circle cx="8" cy="8" r="7" fill="currentColor" stroke="none"/><path d="M8 11.4V4.8M5.2 7.4L8 4.6l2.8 2.8" ${cut}/>`,
+  blocked: `<circle cx="8" cy="8" r="7" fill="currentColor" stroke="none"/><path d="M5 8h6" ${cut} stroke-width="1.8"/>`,
+  conflict: `<path d="M8 1.9L14.8 13.6H1.2z" fill="currentColor" stroke="currentColor"/><path d="M8 6v3.6M8 11.7v.05" ${cut} stroke-width="1.6"/>`,
+  running: `<circle cx="8" cy="8" r="6.2" opacity=".28"/><path d="M8 1.8a6.2 6.2 0 0 1 6.2 6.2"/><circle cx="8" cy="8" r="1.7" fill="currentColor" stroke="none"/>`,
+  merged: `<circle cx="8" cy="8" r="7" fill="currentColor" stroke="none"/><path d="M5 8.3l2.1 2.1L11.2 6" ${cut}/>`,
+  draft: `<circle cx="8" cy="8" r="6.2" stroke-dasharray="2.3 2.57"/>`,
+  declined: `<circle cx="8" cy="8" r="6.2"/><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2"/>`,
+  unknown: `<circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.4c0-2.2 3.4-2.1 3.4-.1 0 1.3-1.7 1.4-1.7 2.6M8 11.2v.05"/>`,
+};
+const NAME = { ready: "Ready to merge", running: "Checks running", blocked: "Blocked", conflict: "Merge conflict", merged: "Merged", draft: "Draft", declined: "Declined", unknown: "Not checked" };
+const CHECK = {
+  pass: ["merged", '<path d="M3 6.4l2 2L9.2 4"/>'], fail: ["conflict", '<path d="M3.4 3.4l5.2 5.2M8.6 3.4L3.4 8.6"/>'],
+  pending: ["running", '<circle cx="6" cy="6" r="2" fill="currentColor" stroke="none"/>'],
+  unknown: ["unknown", '<path d="M4.4 4.6c0-2 3.2-2 3.2 0 0 1.2-1.6 1.2-1.6 2.3M6 9.3v.05"/>'], skipped: ["unknown", '<path d="M3.4 6h5.2"/>'],
+};
+const I = {
+  chev: () => svg(9, 10, '<path d="M3.5 1.5L7 5 3.5 8.5"/>'),
+  copy: () => svg(14, 16, '<rect x="5.5" y="5.5" width="8" height="8.5" rx="1.6"/><path d="M10.5 5.3V3.6A1.6 1.6 0 0 0 8.9 2H4.1a1.6 1.6 0 0 0-1.6 1.6v5.3a1.6 1.6 0 0 0 1.6 1.6h1.2"/>'),
+  close: () => svg(14, 16, '<path d="M4 4l8 8M12 4l-8 8"/>'),
+  more: () => svg(14, 16, '<g fill="currentColor" stroke="none"><circle cx="3.2" cy="8" r="1.35"/><circle cx="8" cy="8" r="1.35"/><circle cx="12.8" cy="8" r="1.35"/></g>'),
+  sync: () => svg(14, 16, '<path d="M13.5 8a5.5 5.5 0 1 1-1.7-4M13.6 1.8v2.8h-2.8"/>'),
+  gear: () => svg(14, 16, '<path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6"/><circle cx="10" cy="4.5" r="1.8"/><circle cx="6" cy="11.5" r="1.8"/>'),
+  back: () => svg(12, 10, '<path d="M6.5 1.5L3 5l3.5 3.5"/>'),
+};
+const iconButton = (icon, label, onclick, cls = "") => h("button", { class: "icon " + cls, title: label, "aria-label": label, onclick }, icon());
+
+let model = { groups: [], prs: [], settings: {}, connections: [] };
+let target = "";                       // group that pasted links go to
+const expanded = new Set();
+let asking = null;                     // the merge waiting for its second click
+const merging = new Set(), mergeProblem = {};
+let renaming = null, inSettings = false, naming = false;
+
+const statusOf = p => p.snapshot?.status || "unknown";
+const ORDER = { ready: 0, conflict: 1, blocked: 2, running: 3, unknown: 4, draft: 5, merged: 6, declined: 7 };
+const inGroup = id => model.prs.filter(p => (p.groupID || "") === id)
+  .sort((a, b) => ORDER[statusOf(a)] - ORDER[statusOf(b)] || a.addedAt - b.addedAt);
+
+function ago(t) {
+  if (!t) return "Not checked yet";
+  const m = Math.floor((Date.now() / 1000 - t) / 60);
+  return m < 1 ? "Checked just now" : m < 60 ? `Checked ${m} min ago` : m < 1440 ? `Checked ${Math.floor(m / 60)} h ago` : `Checked ${Math.floor(m / 1440)} d ago`;
+}
+
+function prRow(p) {
+  const s = p.snapshot, status = statusOf(p), open = expanded.has(p.key);
+  const why = p.error || (s ? s.summary : "Checking");
+  const repo = p.repo.split("/").pop();
+  const row = h("div", { class: "row", draggable: "true",
+      ondragstart: e => { e.dataTransfer.setData("text/plain", p.url); e.dataTransfer.setData("application/x-pr", p.key); e.dataTransfer.effectAllowed = "copyMove"; } },
+    h("span", { class: "mark " + status, title: NAME[status] }, svg(16, 16, MARK[status])),
+    h("button", { class: "main", title: `${s?.title || p.url}\n${why}`, "aria-label": `${s?.title || p.url}. ${why}. Open in Bitbucket`, onclick: () => send("open", { key: p.key }) },
+      h("div", { class: "title", dir: "auto" }, s?.title || `${repo} #${p.number}`),
+      h("div", { class: "sub" }, h("span", { class: "repo" }, repo), h("span", { class: "num" }, `#${p.number}`), h("span", { class: "why " + (p.error ? "blocked" : status) }, why))),
+    h("div", { class: "acts" },
+      canMerge(p) && asking?.key !== p.key && h("button", { class: "btn merge", onclick: () => askMerge(p) }, "Merge"),
+      iconButton(I.copy, "Copy link", () => send("copy", { keys: [p.key] })),
+      iconButton(I.close, "Stop tracking", () => send("remove", { keys: [p.key] }))),
+    h("button", { class: "icon chev" + (open ? " open" : ""), style: "height:22px", "aria-expanded": String(open), "aria-label": "Merge checks", title: "Merge checks",
+      onclick: () => { open ? expanded.delete(p.key) : expanded.add(p.key); render(); } }, I.chev()));
+  return h("div", { class: "pr" + (status === "merged" || status === "declined" ? " done" : "") }, row, mergeArea(p), open && details(p));
+}
+
+// Merging takes two clicks. What was on screen at the first one is sent along, so the app can refuse if it changed.
+const canMerge = p => statusOf(p) === "ready" && !p.error && !merging.has(p.key)
+  && !p.snapshot.checks.some(c => c.label === "Your merge permission" && c.state === "fail");
+function askMerge(p) {
+  delete mergeProblem[p.key];
+  asking = { key: p.key, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch };
+  render();
+  document.querySelector(".confirm .btn")?.focus({ focusVisible: false });
+}
+function mergeArea(p) {
+  if (merging.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Merging"));
+  if (asking?.key === p.key) return h("div", { class: "confirm", role: "group", "aria-label": "Confirm merge" },
+    h("span", { class: "q", title: asking.target }, `Merge into ${asking.target}?`),
+    h("button", { class: "btn", onclick: () => { asking = null; render(); } }, "Cancel"),
+    h("button", { class: "btn go", onclick: () => { const a = asking; asking = null; merging.add(a.key); send("merge", a); render(); } }, "Merge"));
+  const problem = mergeProblem[p.key];
+  return problem && h("div", { class: "problem", role: "alert" }, h("span", {}, problem.text),
+    problem.scope && h("button", { class: "link", onclick: () => { delete mergeProblem[p.key]; editing[p.host] = true; showSettings(); } }, "Update token"),
+    h("button", { class: "link", onclick: () => { delete mergeProblem[p.key]; render(); } }, "Dismiss"));
+}
+
+function details(p) {
+  const s = p.snapshot;
+  return h("div", { class: "checks" },
+    (s?.checks || []).map(c => h("div", { class: "check" + (c.state === "fail" ? " bad" : "") },
+      svg(12, 12, CHECK[c.state][1], c.state === "fail" && !c.blocking ? "blocked" : CHECK[c.state][0]),
+      h("span", { class: "lab", dir: "auto" }, c.label), h("span", { class: "det", dir: "auto" }, c.detail || ""))),
+    h("div", { class: "meta", style: s?.checks?.length ? "" : "border:0;padding:0;margin:0" },
+      h("span", { class: "branch", title: s ? `${s.sourceBranch} into ${s.targetBranch}, by ${s.author}` : "" }, s ? `${s.sourceBranch} into ${s.targetBranch}, ${s.author}` : "No details yet"),
+      groupSelect(p.groupID || "", v => send("move", { keys: [p.key], groupID: v }), "Group")));
+}
+
+function groupSelect(value, onpick, label) {
+  return h("select", { "aria-label": label, value, onchange: e => onpick(e.target.value) },
+    h("option", { value: "" }, "No group"), model.groups.map(g => h("option", { value: g.id, selected: g.id === value }, g.name)));
+}
+
+function section(id, group) {
+  const prs = inGroup(id), merged = prs.filter(p => statusOf(p) === "merged").length;
+  const closed = group?.collapsed;
+  const el = h("div", { class: "group",
+    ondragover: e => { if (e.dataTransfer.types.includes("application/x-pr")) { e.preventDefault(); el.classList.add("drop"); } },
+    ondragleave: e => { if (!el.contains(e.relatedTarget)) el.classList.remove("drop"); },
+    ondrop: e => { e.preventDefault(); el.classList.remove("drop"); const key = e.dataTransfer.getData("application/x-pr"); if (key) send("move", { keys: [key], groupID: id }); } });
+  if (group || model.groups.length) {
+    const count = !prs.length ? "Empty" : merged === prs.length ? "All merged" : merged ? `${merged} of ${prs.length} merged` : String(prs.length);
+    el.append(h("div", { class: "ghead" },
+      group && h("button", { class: "chev" + (closed ? "" : " open"), "aria-expanded": String(!closed), "aria-label": group.name,
+        onclick: () => send("toggleGroup", { id, collapsed: !closed }) }, I.chev()),
+      renaming === id && group ? renameField(group)
+        : h("span", { class: "name", dir: "auto", style: group ? "" : "padding-left:3px", title: group ? "Double-click to rename" : null, ondblclick: () => group && startRename(id) }, group ? group.name : "No group"),
+      closed ? h("span", { class: "dots" }, prs.slice(0, 12).map(p => h("span", { class: statusOf(p), title: NAME[statusOf(p)] }, svg(12, 16, MARK[statusOf(p)])))) : h("span", { class: "count" }, count),
+      h("span", { class: "fill" }),
+      prs.length > 0 && iconButton(I.copy, "Copy all links", () => send("copy", { keys: prs.map(p => p.key) })),
+      group && iconButton(I.more, "Group options", e => groupMenu(e.currentTarget, group, prs, merged))));
+  }
+  if (!closed) prs.forEach(p => el.append(prRow(p)));
+  return el;
+}
+function startRename(id) { renaming = id; render(); }
+function renameField(group) {
+  const done = save => { if (renaming !== group.id) return; renaming = null; const v = field.value.trim(); if (save && v && v !== group.name) { group.name = v; send("renameGroup", { id: group.id, name: v }); } render(); };
+  const field = h("input", { value: group.name, "aria-label": "Group name", onblur: () => done(true),
+    onkeydown: e => { if (e.key === "Enter") done(true); if (e.key === "Escape") { e.stopPropagation(); done(false); } } });
+  setTimeout(() => { field.focus(); field.select(); });
+  return field;
+}
+let closeMenu = () => {};
+function groupMenu(anchor, g, prs, merged) {
+  closeMenu();
+  const item = (label, run) => h("button", { onclick: () => { closeMenu(); run(); } }, label);
+  const menu = h("div", { class: "menu", role: "menu" },
+    item("Add links here", () => { setTarget(g.id); $("paste").focus(); }), item("Rename", () => startRename(g.id)),
+    merged > 0 && item(`Clear ${merged} merged`, () => send("clearMerged", { id: g.id })), h("hr"),
+    prs.length > 0 && item("Ungroup", () => send("removeGroup", { id: g.id, keep: true })),
+    item(prs.length ? "Remove group and its pull requests" : "Remove group", () => send("removeGroup", { id: g.id, keep: false })));
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect(), m = menu.getBoundingClientRect();
+  menu.style.left = Math.max(6, r.right - m.width) + "px";
+  menu.style.top = (r.bottom + m.height + 6 > innerHeight ? Math.max(6, r.top - m.height - 2) : r.bottom + 2) + "px";
+  const away = e => { if (!menu.contains(e.target)) closeMenu(); };
+  setTimeout(() => document.addEventListener("mousedown", away));
+  closeMenu = () => { menu.remove(); document.removeEventListener("mousedown", away); closeMenu = () => {}; };
+  menu.querySelector("button").focus({ focusVisible: false });
+}
+
+function render() {
+  if (inSettings) return;
+  // Withdraw the question if the pull request changed while it was open.
+  const asked = asking && model.prs.find(p => p.key === asking.key);
+  if (asking && !(asked && canMerge(asked) && (asked.snapshot.head ?? null) === asking.head && asked.snapshot.targetBranch === asking.target)) asking = null;
+  const wasTyping = document.activeElement === $("paste"), top = $("scroll").scrollTop;
+  if (target && !model.groups.some(g => g.id === target)) target = "";
+  if (!naming) {
+    $("target").replaceChildren(h("option", { value: "" }, "No group"), ...model.groups.map(g => h("option", { value: g.id }, g.name)), h("option", { value: "+" }, "New group…"));
+    $("target").value = target;
+    $("paste").placeholder = "Paste pull request links";
+  }
+  const list = $("list");
+  if (!model.prs.length && !model.groups.length) {
+    list.replaceChildren(h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Copy one or more pull request links and press ⌘V here. Bitbucket is supported for now."));
+  } else {
+    list.replaceChildren(...model.groups.map(g => section(g.id, g)), ...(inGroup("").length ? [section("", null)] : []));
+  }
+  const missing = model.connections.find(c => !c.connected && c.needed);
+  $("note").hidden = !missing;
+  if (missing) $("note").replaceChildren(h("span", {}, `Add a token for ${missing.host} to see statuses.`), h("button", { class: "link", onclick: showSettings }, "Add token"));
+  if (wasTyping) $("paste").focus();
+  $("scroll").scrollTop = top;
+  footer(); fit();
+}
+function footer() {
+  const merged = model.prs.filter(p => statusOf(p) === "merged").length;
+  $("foot").replaceChildren(...[h("span", { class: "fill" }, model.refreshing ? "Checking" : ago(model.lastRefresh)),
+    !inSettings && merged > 0 && h("button", { class: "link", onclick: () => send("clearMerged") }, `Clear ${merged} merged`),
+    !inSettings && iconButton(I.sync, "Check now", () => send("refresh"), model.refreshing ? "busy" : ""),
+    !inSettings && iconButton(I.gear, "Settings", showSettings),
+    inSettings && h("button", { class: "link", onclick: () => send("quit") }, "Quit PR Tracker")].filter(Boolean));
+}
+let lastHeight = 0;
+function fit() {
+  const natural = inSettings ? $("shead").offsetHeight + $("sbody").offsetHeight : $("top").offsetHeight + $("list").offsetHeight;
+  const height = Math.min(620, Math.max(150, Math.ceil(natural + $("foot").offsetHeight)));
+  if (height !== lastHeight) { lastHeight = height; send("resize", { height }); }
+}
+
+// Adding
+const noLinks = text => /github\.com\/[^\s]+\/pull\/\d+|\/merge_requests\/\d+/i.test(text)
+  ? "Only Bitbucket pull requests are supported for now." : "No supported pull request links found.";
+function setTarget(id) { target = id; naming = false; render(); }
+function add(text) {
+  if (/\/pull-requests\/\d+/i.test(text)) { send("add", { text, groupID: target }); $("paste").value = ""; return true; }
+  return false;
+}
+$("paste").addEventListener("keydown", e => {
+  if (e.key === "Escape" && naming) { e.stopPropagation(); $("paste").value = ""; setTarget(target); return; }
+  if (e.key !== "Enter") return;
+  const text = $("paste").value.trim();
+  if (!text) return;
+  if (naming) { naming = false; $("paste").value = ""; send("newGroup", { name: text }); render(); }
+  else if (!add(text)) app.toast(noLinks(text));
+});
+$("target").addEventListener("change", e => {
+  if (e.target.value !== "+") { setTarget(e.target.value); $("paste").focus(); return; }
+  naming = true; $("paste").value = ""; $("paste").placeholder = "Name the group, then press Return"; $("paste").focus();
+});
+// ⌘V anywhere on the main view adds links, whichever field has the focus.
+document.addEventListener("paste", e => {
+  if (inSettings) return;
+  const text = [e.clipboardData.getData("text/plain"), e.clipboardData.getData("text/html")].find(t => /\/pull-requests\/\d+/i.test(t));
+  if (text) { e.preventDefault(); if (naming) { naming = false; render(); } add(text); }
+  else if (document.activeElement === $("paste") && !naming) { e.preventDefault(); app.toast(noLinks(e.clipboardData.getData("text/plain"))); }
+});
+document.addEventListener("mouseup", () => setTimeout(() => {
+  if (!inSettings && document.activeElement === document.body && !getSelection().toString()) $("paste").focus();
+}));
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (document.querySelector(".menu")) closeMenu(); else if (asking && !inSettings) { asking = null; render(); } else if (inSettings) hideSettings(); else send("close");
+});
+document.addEventListener("contextmenu", e => { if (!e.target.closest("input")) e.preventDefault(); });
+
+// Settings
+const editing = {}, problems = {}, saving = {};
+function showSettings() { closeMenu(); inSettings = true; $("home").style.display = "none"; $("settings").hidden = false; renderSettings(); }
+function hideSettings() { inSettings = false; $("settings").hidden = true; $("home").style.display = "contents"; render(); $("paste").focus(); }
+function account(c) {
+  const form = !c.connected || editing[c.host];
+  const head = h("div", { class: "who" }, svg(14, 16, c.connected ? MARK.merged : MARK.draft, c.connected ? "merged" : "draft"),
+    h("span", {}, c.connected && c.email ? `${c.host} as ${c.email}` : c.host),
+    c.connected && !form && h("button", { class: "link", onclick: () => { editing[c.host] = true; renderSettings(); } }, "Change"),
+    c.connected && !form && h("button", { class: "link", onclick: () => send("removeCredential", { host: c.host }) }, "Remove"));
+  if (!form) return h("div", { class: "acct" }, head);
+  const email = c.cloud && h("input", { class: "in", type: "email", placeholder: "Atlassian account email", "aria-label": "Atlassian account email", value: c.draftEmail ?? c.email ?? "", oninput: e => c.draftEmail = e.target.value });
+  const token = h("input", { class: "in", type: "password", autocomplete: "off", placeholder: c.cloud ? "API token" : "HTTP access token", "aria-label": "Token" });
+  const save = () => {
+    const mail = c.cloud ? email.value.trim() : "", secret = token.value.trim();
+    if (c.cloud && !mail) return email.focus(); if (!secret) return token.focus();
+    saving[c.host] = true; delete problems[c.host]; button.disabled = true; button.textContent = "Checking";
+    send("saveCredential", { host: c.host, email: mail, token: secret });
+  };
+  const button = h("button", { class: "btn go", onclick: save, disabled: !!saving[c.host] }, saving[c.host] ? "Checking" : "Save token");
+  token.addEventListener("keydown", e => e.key === "Enter" && save());
+  return h("div", { class: "acct" }, head,
+    c.cloud ? h("p", {}, "Create an API token with scopes for Bitbucket and tick ", h("code", {}, "read:pullrequest:bitbucket"), " and ", h("code", {}, "read:repository:bitbucket"), ". For the Merge button, also tick ", h("code", {}, "write:pullrequest:bitbucket"), ".")
+            : h("p", {}, "In Bitbucket, open your profile, then Manage account, HTTP access tokens. Read access is enough to track, and write access lets you merge."),
+    email, token, problems[c.host] && h("div", { class: "err", role: "alert" }, problems[c.host]),
+    h("div", { class: "btns" }, button,
+      c.connected && h("button", { class: "btn", onclick: () => { delete editing[c.host]; delete problems[c.host]; renderSettings(); } }, "Cancel"),
+      c.cloud && h("button", { class: "link", onclick: () => send("openTokenPage") }, "Create a token")));
+}
+function renderSettings() {
+  const st = model.settings;
+  $("shead").replaceChildren(iconButton(I.back, "Back", hideSettings), "Settings");
+  $("sbody").replaceChildren(
+    h("div", { class: "sec" }, h("h2", {}, "Bitbucket"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes in Bitbucket unless you confirm a merge."), model.connections.map(account)),
+    h("div", { class: "sec" }, h("h2", {}, "Claude and other AI tools"),
+      h("p", {}, "Connect the built-in MCP server so your assistant can add, move and remove pull requests here."),
+      h("div", { class: "btns" }, h("button", { class: "btn", onclick: () => send("copyMCP", { kind: "command" }) }, "Copy Claude Code command"),
+        h("button", { class: "btn", onclick: () => send("copyMCP", { kind: "json" }) }, "Copy JSON config"))),
+    h("div", { class: "sec" }, h("h2", {}, "Preferences"),
+      h("label", { class: "opt" }, h("span", {}, "Check every"), h("select", { onchange: e => send("setInterval", { seconds: +e.target.value }) },
+        [[60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"]].map(([v, t]) => h("option", { value: v, selected: v === st.intervalSeconds }, t)))),
+      h("label", { class: "opt" }, h("span", {}, "Notify me when a status changes"), h("input", { type: "checkbox", checked: st.notifications, onchange: e => send("setNotifications", { on: e.target.checked }) })),
+      model.notificationsBlocked && st.notifications && h("p", {}, "macOS is blocking notifications for this app. ", h("button", { class: "link", onclick: () => send("openNotificationSettings") }, "Open System Settings")),
+      h("label", { class: "opt" }, h("span", {}, "Open at login"), h("input", { type: "checkbox", checked: model.launchAtLogin, onchange: e => send("setLogin", { on: e.target.checked }) }))));
+  footer(); fit();
+}
+
+let toastTimer;
+const app = {
+  update(next) {
+    const drafts = Object.fromEntries(model.connections.map(c => [c.host, c.draftEmail]));
+    model = next; model.connections.forEach(c => c.draftEmail = drafts[c.host]);
+    if (inSettings) { if (["INPUT", "SELECT"].includes(document.activeElement?.tagName) && document.activeElement.type !== "checkbox") footer(); else renderSettings(); }
+    else if (!renaming) render();
+  },
+  target(id) { target = id; render(); $("paste").focus(); },
+  toast(text, undo) {
+    clearTimeout(toastTimer);
+    $("toast").replaceChildren(h("span", { dir: "auto" }, text), !!undo && h("button", { class: "link", onclick: () => { $("toast").hidden = true; send("undo"); } }, "Undo") || "");
+    $("toast").hidden = false;
+    toastTimer = setTimeout(() => $("toast").hidden = true, undo ? 6000 : 2600);
+  },
+  credentialResult(host, problem) {
+    delete saving[host];
+    if (problem) problems[host] = problem; else { delete problems[host]; delete editing[host]; }
+    if (inSettings) renderSettings();
+  },
+  mergeResult(key, problem, scope) {
+    merging.delete(key);
+    if (problem) mergeProblem[key] = { text: problem, scope };
+    if (!renaming) render();
+  },
+  opened() { lastHeight = 0; if (inSettings) renderSettings(); else { render(); $("paste").focus(); } },
+};
+window.app = app;
+render();
+send("ready");
+</script>
+</body>
+</html>
