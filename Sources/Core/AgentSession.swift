@@ -87,20 +87,8 @@ struct Orca {
     /// Runs a real `orca` command, giving up after a while.
     static func command(at path: String, timeout: TimeInterval = 15) -> ([String]) -> JSONValue? {
         { arguments in
-            let process = Process(), output = Pipe()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { return nil }
-            let stop = DispatchWorkItem { process.terminate() }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: stop)
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            stop.cancel()
-            guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
-            let json = JSONValue(data: data)
+            guard let answer = Shell.run(path, arguments, timeout: timeout), answer.status == 0 else { return nil }
+            let json = JSONValue(data: answer.output)
             return json.exists && json["ok"].bool != false ? json : nil
         }
     }

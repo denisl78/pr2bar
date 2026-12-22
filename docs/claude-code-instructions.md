@@ -1,4 +1,9 @@
-# Optional: let Claude Code keep pr2bar up to date
+# Let your coding agent keep pr2bar up to date
+
+**The easy way:** in pr2bar, open Settings and click **Set up** next to your agent. It does everything below for Claude Code,
+Codex, GitHub Copilot, Cursor, Gemini CLI and others, and **Remove** undoes it.
+
+The rest of this page is for doing it by hand.
 
 With these instructions, Claude Code adds the pull requests it creates to pr2bar, removes the ones it
 declines, and groups related ones. The app works fine without them.
@@ -13,7 +18,8 @@ Check it with `claude mcp list`.
 
 ## 2. Add the instructions
 
-Copy this into `~/.claude/CLAUDE.md`, which Claude Code reads in every project:
+Copy this into `~/.claude/CLAUDE.md`, which Claude Code reads in every project. It works for other agents too, in their
+own instructions file:
 
 ```markdown
 ## pr2bar

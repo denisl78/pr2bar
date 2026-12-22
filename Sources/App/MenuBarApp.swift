@@ -52,6 +52,15 @@ private struct PageModel: Encodable {
     var connections: [Connection]
     var launchAtLogin: Bool
     var notificationsBlocked: Bool
+    var version: String
+    var guide: Bool
+    var agents: [AgentSetup.Status]?
+    var busyAgents: [String]
+    var restartAgents: [String]
+    var update: Update?
+    var checkForUpdates: Bool
+
+    struct Update: Encodable { var version: String; var installable: Bool; var installing: Bool; var problem: String? }
 }
 
 @MainActor
@@ -76,6 +85,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     private var undo = Removed()
     private var notificationsBlocked = false
     private var watcher: DispatchSourceFileSystemObject?
+
+    private var agents: [AgentSetup.Status]?
+    private var busyAgents: Set<String> = []
+    private var restartAgents: Set<String> = []     // set up since the app started, so not loaded there yet
+
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    /// Set by install.sh. Only then can the app rebuild itself; a downloaded copy can't replace itself safely.
+    private let builtHere = Bundle.main.object(forInfoDictionaryKey: "BuiltOnThisMac") as? Bool ?? false
+    private var release: Release?
+    private var nextUpdateCheck = Date.distantPast
+    private var updater: Process?
+    private var updateProblem: String?
     private var changePending = false
     private var timer: Timer?
 
@@ -95,14 +116,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         buildPopover()
         handledRequest = state().refreshRequestedAt
         watchFile()
-        notifier.requestPermission { [weak self] permission in self?.notificationsBlocked = permission == .denied }
+        startGuideIfNew()
+        if guideDone { askForNotifications() }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         timer = Timer.scheduledTimer(timeInterval: 10, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
         timer?.tolerance = 3
         listChanged()
         tick()
+        greetAfterUpdate()
         if state().prs.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.showPopover() }
+        }
+    }
+
+    // MARK: First run
+
+    private var guideDone: Bool {
+        get { UserDefaults.standard.bool(forKey: "guideDone") }
+        set { UserDefaults.standard.set(newValue, forKey: "guideDone") }
+    }
+    /// People who already use the app don't need the guide.
+    private func startGuideIfNew() {
+        if !guideDone, !state().prs.isEmpty || !credentials.hosts.isEmpty { guideDone = true }
+    }
+    private func askForNotifications() {
+        notifier.requestPermission { [weak self] permission in
+            self?.notificationsBlocked = permission == .denied
+            self?.push()
+        }
+    }
+    private func greetAfterUpdate() {
+        let before = UserDefaults.standard.string(forKey: "version")
+        UserDefaults.standard.set(version, forKey: "version")
+        if let before, before != version, guideDone {
+            notifier.show([ChangeEvent(key: "pr2bar", url: "", title: "pr2bar was updated", subtitle: "Version \(version)", body: "Your list and settings are as you left them.")])
         }
     }
 
@@ -227,7 +274,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         run("app.update(" + json(PageModel(groups: s.groups, prs: s.prs, settings: s.settings, lastRefresh: s.lastRefresh,
                                            refreshing: refreshing, connections: connections,
                                            launchAtLogin: SMAppService.mainApp.status == .enabled,
-                                           notificationsBlocked: notificationsBlocked)) + ")")
+                                           notificationsBlocked: notificationsBlocked, version: version, guide: !guideDone,
+                                           agents: agents, busyAgents: Array(busyAgents), restartAgents: Array(restartAgents),
+                                           update: release.map { .init(version: $0.version, installable: builtHere, installing: updater != nil, problem: updateProblem) },
+                                           checkForUpdates: checkForUpdates)) + ")")
     }
 
     // MARK: List
@@ -284,6 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     // MARK: Checking Bitbucket
 
     @objc private func tick() {
+        if checkForUpdates, Date() >= nextUpdateCheck { lookForUpdate() }
         if Date() >= nextRefresh, Date() >= pausedUntil { refresh() } else if popover.isShown { push() }
     }
     @objc private func didWake() { nextRefresh = Date().addingTimeInterval(5) }
@@ -389,6 +440,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
             let gone = edit { $0.removeGroup(id, keepPRs: body["keep"] as? Bool ?? true) }
             if let gone, !gone.isEmpty { undo = gone; toast("Removed \(gone.groups.first?.name ?? "group")", undo: true) }
 
+        case "checkAgents":
+            checkAgents()
+        case "setUpAgents":
+            changeAgents(body["ids"] as? [String] ?? [], adding: true)
+        case "removeAgent":
+            changeAgents([id], adding: false)
+        case "copyInstructions":
+            copy(instructions)
+            toast("Copied. Paste it in your agent's rules or instructions.")
+        case "guideDone":
+            guideDone = true
+            askForNotifications()
+        case "testNotification":
+            testNotification()
+        case "setUpdates":
+            UserDefaults.standard.set(!on, forKey: "noUpdateCheck")
+            if on { nextUpdateCheck = .distantPast; tick() } else { release = nil }
+            push()
+        case "checkUpdate":
+            lookForUpdate(asked: true)
+        case "installUpdate":
+            installUpdate()
+        case "openRelease":
+            if let release { openLink(release.page) }
+        case "openUpdateLog":
+            NSWorkspace.shared.open(updateLog)
         case "merge":
             merge(key: body["key"] as? String ?? "", head: body["head"] as? String, target: body["target"] as? String ?? "")
         case "refresh":
@@ -417,6 +494,107 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         default:
             break
         }
+    }
+
+    // MARK: Coding agents
+
+    private var instructions: String {
+        Bundle.main.url(forResource: "agent-instructions", withExtension: "md").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    }
+    private var agentSetup: AgentSetup {
+        let home = NSHomeDirectory()
+        return AgentSetup(home: home, binary: Bundle.main.executablePath ?? "", instructions: instructions, claude: AgentSetup.claudeRunner(home: home))
+    }
+
+    private func checkAgents() {
+        let setup = agentSetup
+        Task { @MainActor in
+            let found = await Task.detached { setup.status() }.value
+            // Keep what went wrong last time until the next attempt.
+            agents = found.map { new in
+                var new = new
+                if new.problem == nil, !new.todo.isEmpty { new.problem = agents?.first { $0.id == new.id }?.problem }
+                return new
+            }
+            push()
+        }
+    }
+
+    private func changeAgents(_ ids: [String], adding: Bool) {
+        let ids = ids.filter { !busyAgents.contains($0) }
+        guard !ids.isEmpty, !instructions.isEmpty else { return }
+        busyAgents.formUnion(ids)
+        push()
+        let setup = agentSetup
+        Task { @MainActor in
+            let (problems, found) = await Task.detached { () -> ([String: String], [AgentSetup.Status]) in
+                var problems: [String: String] = [:]
+                for id in ids {
+                    do { if adding { try setup.setUp(id) } else { try setup.remove(id) } }
+                    catch let error as ConfigError { problems[id] = error.message }
+                    catch { problems[id] = "Couldn't save: \(error.localizedDescription)" }
+                }
+                return (problems, setup.status())
+            }.value
+            busyAgents.subtract(ids)
+            for id in ids where problems[id] == nil { restartAgents.insert(id) }
+            agents = found.map { var s = $0; s.problem = problems[s.id] ?? s.problem; return s }
+            push()
+        }
+    }
+
+    private func testNotification() {
+        notifier.requestPermission { [weak self] permission in
+            guard let self else { return }
+            self.notificationsBlocked = permission == .denied
+            self.push()
+            if permission == .denied { self.toast("macOS is blocking notifications for pr2bar."); return }
+            self.notifier.show([ChangeEvent(key: "pr2bar", url: "", title: "Ready to merge", subtitle: "example-repo #1",
+                                            body: "This is a test. Notifications work.")])
+        }
+    }
+
+    // MARK: Updates
+
+    private var checkForUpdates: Bool { !UserDefaults.standard.bool(forKey: "noUpdateCheck") }
+    private var updateLog: URL { store.directory.appendingPathComponent("update.log") }
+
+    private func lookForUpdate(asked: Bool = false) {
+        nextUpdateCheck = Date().addingTimeInterval(24 * 3600)
+        Task { @MainActor in
+            let latest = await Release.latest()
+            if latest == nil { nextUpdateCheck = Date().addingTimeInterval(3600) }
+            release = latest.flatMap { $0.isNewer(than: version) ? $0 : nil }
+            push()
+            if asked { toast(latest == nil ? "Couldn't reach GitHub." : release == nil ? "pr2bar is up to date." : "Version \(release!.version) is available.") }
+        }
+    }
+
+    /// Builds the new version from its source, like the first install. install.sh then replaces and reopens the app.
+    private func installUpdate() {
+        guard let release, updater == nil else { return }
+        guard builtHere, let script = Bundle.main.path(forResource: "get", ofType: "sh") else { return openLink(release.page) }
+        _ = FileManager.default.createFile(atPath: updateLog.path, contents: nil)
+        guard let log = try? FileHandle(forWritingTo: updateLog) else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script, release.tag]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = log
+        process.standardError = log
+        process.terminationHandler = { [weak self] _ in
+            Task { @MainActor in self?.updateEnded() }
+        }
+        updateProblem = nil
+        do { try process.run(); updater = process } catch { updateProblem = "The update couldn't start." }
+        push()
+    }
+    /// Only reached when it failed: a finished update has already replaced this app.
+    private func updateEnded() {
+        updater = nil
+        let lines = (try? String(contentsOf: updateLog, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
+        updateProblem = lines.last.map { "The update didn't finish: " + $0.trimmingCharacters(in: .whitespaces) } ?? "The update didn't finish."
+        push()
     }
 
     /// Brings the coding session of a pull request to the front in T3 Code or Orca.

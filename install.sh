@@ -1,13 +1,15 @@
 #!/bin/bash
-# Builds pr2bar on this Mac and installs it in ~/Applications.
+# Builds pr2bar on this Mac and installs it in ~/Applications, or in /Applications if it is already there.
 # Usage: bash install.sh            build, install and open
 #        bash install.sh --remove   quit and delete the app (keeps your list and tokens)
 set -uo pipefail
 cd "$(dirname "$0")"
 APP="$HOME/Applications/pr2bar.app"
+if [ ! -d "$APP" ] && [ -d /Applications/pr2bar.app ] && [ -w /Applications/pr2bar.app ]; then APP=/Applications/pr2bar.app; fi
 OLD="$HOME/Applications/PR Tracker.app"   # the app's name before version 1.3
 quit_app() {
-  pkill -x pr2bar 2>/dev/null && sleep 1
+  # Only the app itself. The MCP servers that agents started keep running.
+  pkill -f '/pr2bar.app/Contents/MacOS/pr2bar$' 2>/dev/null && sleep 1
   pkill -f 'PR Tracker.app/Contents/MacOS/PRTracker$' 2>/dev/null && sleep 1
   return 0
 }
@@ -33,7 +35,9 @@ if ! xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
   exit 1
 fi
 cp Resources/Info.plist "$NEW/Contents/Info.plist"
-cp Resources/popover.html Resources/AppIcon.icns "$NEW/Contents/Resources/"
+cp Resources/popover.html Resources/agent-instructions.md Resources/AppIcon.icns get.sh "$NEW/Contents/Resources/"
+# Tells the app that it can update itself by building the next version here.
+/usr/libexec/PlistBuddy -c "Add :BuiltOnThisMac bool true" "$NEW/Contents/Info.plist" >> build.log 2>&1
 if ! codesign --force --sign - "$NEW" >> build.log 2>&1; then echo "Signing failed, see build.log"; exit 1; fi
 
 quit_app
