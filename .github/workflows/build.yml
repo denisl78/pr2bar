@@ -5,13 +5,14 @@ on:
     branches: [master]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel   # builds for both Apple silicon and Intel
     permissions:
       contents: write   # to publish the release for a version tag
     steps:
