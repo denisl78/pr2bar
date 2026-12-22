@@ -8,7 +8,8 @@ Follow your pull requests from the Mac menu bar: what's ready to merge, what's b
 - **See why** a pull request can't be merged: approvals, builds, open tasks, conflicts
 - **Get notified** when a status changes
 - **Merge** from the menu bar, with a confirmation
-- **Jump back** to the [Orca](https://github.com/stablyai/orca) session that created a pull request
+- **Jump back** to the coding session that created a pull request, in [Orca](https://github.com/stablyai/orca) or
+  [T3 Code](https://github.com/pingdotgg/t3code)
 - **Let your AI assistant update the list** through the built-in MCP server
 
 > **Supported services:** only Bitbucket for now, both Cloud and Data Center. GitHub support is planned.
@@ -75,12 +76,16 @@ The server only edits the list. It can't read your Bitbucket token or change any
 
 ### Open the session behind a pull request
 
-When a coding agent adds a pull request with `add_prs`, pr2bar remembers the session. In Orca, hover over the pull
-request and click the terminal icon to go back to it. If the terminal is closed, its workspace opens instead. For Claude
-Code sessions, Copy resume command gives you the command that continues the conversation in any terminal.
+When a coding agent adds a pull request with `add_prs`, pr2bar remembers the session. Hover over the pull request and
+click the terminal icon to go back to it.
+
+- **Orca** shows the terminal, or opens its workspace if the terminal is closed.
+- **T3 Code** opens the thread.
+
+For Claude Code sessions, Copy resume command gives you the command that continues the conversation in any terminal.
 
 For pull requests you already track, ask the agent in the right session to link them; it uses `link_session`.
-Other agents must pass Orca's variables on to MCP servers. In Codex, add this to `[mcp_servers.pr2bar]`:
+In Orca, other agents must pass Orca's variables on to MCP servers. For Codex, add this to `[mcp_servers.pr2bar]`:
 
     env_vars = ["ORCA_AGENT_PANE", "ORCA_PANE_KEY", "ORCA_WORKTREE_ID", "ORCA_AGENT_SESSION_ID"]
 

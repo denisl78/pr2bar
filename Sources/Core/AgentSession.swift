@@ -7,6 +7,8 @@ struct AgentSession: Codable, Equatable {
     var orcaWorktree: String?
     /// True for any session inside Orca, also a chat, which has no terminal pane.
     var inOrca: Bool
+    /// Opens the thread in T3 Code: t3code://threads/<environment>/<thread>
+    var t3Link: String?
     var claudeSession: String?
     var directory: String?
 
@@ -16,9 +18,23 @@ struct AgentSession: Codable, Equatable {
         orcaPane = value("ORCA_AGENT_PANE", "ORCA_PANE_KEY").flatMap { $0.split(separator: ":").count == 2 ? $0 : nil }
         orcaWorktree = value("ORCA_WORKTREE_ID")
         inOrca = orcaPane != nil || orcaWorktree != nil || value("ORCA_AGENT_SESSION_ID") != nil
+        t3Link = value("T3CODE_THREAD_ID").flatMap { Self.t3Link(thread: $0, home: value("T3CODE_HOME"), env: env) }
         claudeSession = value("CLAUDE_CODE_SESSION_ID").flatMap { UUID(uuidString: $0) == nil ? nil : $0 }
         directory = value("CLAUDE_PROJECT_DIR") ?? cwd
-        if !inOrca && claudeSession == nil { return nil }
+        if appName == nil && claudeSession == nil { return nil }
+    }
+
+    /// The app that can show this session, or nil if only a terminal can.
+    var appName: String? { t3Link != nil ? "T3 Code" : inOrca ? "Orca" : nil }
+
+    /// Agents get the id of their thread. The id of this Mac, which the link also needs, is in T3 Code's folder.
+    private static func t3Link(thread: String, home: String?, env: [String: String]) -> String? {
+        let folder = home ?? (env["HOME"] ?? NSHomeDirectory()) + "/.t3"
+        guard let machine = (try? String(contentsOfFile: folder + "/userdata/environment-id", encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines), UUID(uuidString: machine) != nil,
+              let id = thread.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))
+        else { return nil }
+        return "t3code://threads/\(machine)/\(id)"
     }
 
     /// Continues the conversation in any terminal.

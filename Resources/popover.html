@@ -250,7 +250,7 @@ function prRow(p) {
       h("div", { class: "sub" }, h("span", { class: "repo" }, repo), h("span", { class: "num" }, `#${p.number}`), h("span", { class: "why " + (p.error ? "blocked" : status) }, why))),
     h("div", { class: "acts" },
       canMerge(p) && asking?.key !== p.key && h("button", { class: "btn merge", onclick: () => askMerge(p) }, "Merge"),
-      p.session?.inOrca && iconButton(I.session, "Open session in Orca", () => send("openSession", { key: p.key })),
+      sessionApp(p) && iconButton(I.session, `Open session in ${sessionApp(p)}`, () => send("openSession", { key: p.key })),
       iconButton(I.copy, "Copy link", () => send("copy", { keys: [p.key] })),
       iconButton(I.close, "Stop tracking", () => send("remove", { keys: [p.key] }))),
     h("button", { class: "icon chev" + (open ? " open" : ""), style: "height:22px", "aria-expanded": String(open), "aria-label": "Merge checks", title: "Merge checks",
@@ -280,6 +280,9 @@ function mergeArea(p) {
     h("button", { class: "link", onclick: () => { delete mergeProblem[p.key]; render(); } }, "Dismiss"));
 }
 
+// The app that can show the coding session a pull request came from.
+const sessionApp = p => p.session?.t3Link ? "T3 Code" : p.session?.inOrca ? "Orca" : null;
+
 function details(p) {
   const s = p.snapshot;
   return h("div", { class: "checks" },
@@ -290,7 +293,7 @@ function details(p) {
       h("span", { class: "branch", title: s ? `${s.sourceBranch} into ${s.targetBranch}, by ${s.author}` : "" }, s ? `${s.sourceBranch} into ${s.targetBranch}, ${s.author}` : "No details yet"),
       groupSelect(p.groupID || "", v => send("move", { keys: [p.key], groupID: v }), "Group")),
     p.session && h("div", { class: "sess" },
-      p.session.inOrca && h("button", { class: "link", onclick: () => send("openSession", { key: p.key }) }, "Open session in Orca"),
+      sessionApp(p) && h("button", { class: "link", onclick: () => send("openSession", { key: p.key }) }, `Open session in ${sessionApp(p)}`),
       p.session.claudeSession && h("button", { class: "link", onclick: () => send("copyResume", { key: p.key }) }, "Copy resume command")));
 }
 

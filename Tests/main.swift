@@ -231,6 +231,19 @@ expect(AgentSession(environment: ["CLAUDE_CODE_SESSION_ID": "x; rm"], directory:
 expect(AgentSession(environment: ["CLAUDE_CODE_SESSION_ID": chat], directory: "/w")?.inOrca, false, "Claude Code outside Orca")
 expect(AgentSession(environment: ["ORCA_AGENT_SESSION_ID": "s"], directory: "/w")?.inOrca, true, "an Orca chat")
 
+let t3Home = dir.appendingPathComponent("t3"), machine = "0b9f7c1e-52a4-4c1d-9e0f-6f0f3c2a7d11"
+let t3Env = ["T3CODE_THREAD_ID": "import:claude/x y", "T3CODE_HOME": t3Home.path, "CLAUDE_CODE_SESSION_ID": chat]
+expect(AgentSession(environment: t3Env, directory: "/w")?.t3Link, nil, "no link without T3 Code's own id")
+expect(AgentSession(environment: t3Env, directory: "/w")?.resumeCommand != nil, true, "but it can still be resumed")
+try FileManager.default.createDirectory(at: t3Home.appendingPathComponent("userdata"), withIntermediateDirectories: true)
+try (machine + "\n").write(to: t3Home.appendingPathComponent("userdata/environment-id"), atomically: true, encoding: .utf8)
+let inT3 = AgentSession(environment: t3Env, directory: "/w")!
+expect(inT3.t3Link, "t3code://threads/\(machine)/import%3Aclaude%2Fx%20y", "T3 Code thread link")
+expect(URL(string: inT3.t3Link!)?.scheme, "t3code", "the link is valid")
+expect([inT3.appName, inOrca.appName, AgentSession(environment: ["CLAUDE_CODE_SESSION_ID": chat], directory: "/w")?.appName], ["T3 Code", "Orca", nil], "app names")
+let before = #"{"inOrca":true,"orcaPane":"t:l","directory":"/w"}"#
+expect(try JSONDecoder().decode(AgentSession.self, from: Data(before.utf8)).appName, "Orca", "sessions saved by 1.4 still work")
+
 var calls: [String] = []
 func orca(_ lists: [[String]?], activate: Bool = true, navigated: Bool = true) -> Orca {
     calls = []

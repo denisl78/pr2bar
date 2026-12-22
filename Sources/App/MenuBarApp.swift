@@ -419,9 +419,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         }
     }
 
-    /// Brings the coding session of a pull request to the front in Orca.
+    /// Brings the coding session of a pull request to the front in T3 Code or Orca.
     private func openSession(key: String) {
         guard let session = state().prs.first(where: { $0.key == key })?.session else { return }
+        if let link = session.t3Link, let url = URL(string: link), url.scheme == "t3code" {
+            if NSWorkspace.shared.urlForApplication(toOpen: url) != nil, NSWorkspace.shared.open(url) {
+                popover.performClose(nil)
+            } else {
+                run("app.sessionProblem(\(json(key)), \(json("T3 Code isn't installed on this Mac.")))")
+            }
+            return
+        }
         let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.stablyai.orca")
         let bundled = app?.appendingPathComponent("Contents/Resources/bin/orca").path
         guard let app, let command = [bundled, "/usr/local/bin/orca"].compactMap({ $0 }).first(where: FileManager.default.isExecutableFile) else {
