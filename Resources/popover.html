@@ -95,6 +95,8 @@ svg { display: block; flex: none; }
 .meta .branch { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
 .meta select { max-width: 130px; }
 
+.sess { display: flex; gap: 14px; margin-top: 7px; font-size: 11.5px; }
+
 .empty { padding: 26px 26px 30px; text-align: center; color: var(--second); }
 .empty b { display: block; color: var(--text); font-weight: 600; margin-bottom: 4px; }
 
@@ -213,6 +215,7 @@ const I = {
   more: () => svg(14, 16, '<g fill="currentColor" stroke="none"><circle cx="3.2" cy="8" r="1.35"/><circle cx="8" cy="8" r="1.35"/><circle cx="12.8" cy="8" r="1.35"/></g>'),
   sync: () => svg(14, 16, '<path d="M13.5 8a5.5 5.5 0 1 1-1.7-4M13.6 1.8v2.8h-2.8"/>'),
   gear: () => svg(14, 16, '<path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6"/><circle cx="10" cy="4.5" r="1.8"/><circle cx="6" cy="11.5" r="1.8"/>'),
+  session: () => svg(14, 16, '<rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2"/><path d="M4.6 6l2 2-2 2M8.4 10.2h3"/>'),
   back: () => svg(12, 10, '<path d="M6.5 1.5L3 5l3.5 3.5"/>'),
 };
 const iconButton = (icon, label, onclick, cls = "") => h("button", { class: "icon " + cls, title: label, "aria-label": label, onclick }, icon());
@@ -247,6 +250,7 @@ function prRow(p) {
       h("div", { class: "sub" }, h("span", { class: "repo" }, repo), h("span", { class: "num" }, `#${p.number}`), h("span", { class: "why " + (p.error ? "blocked" : status) }, why))),
     h("div", { class: "acts" },
       canMerge(p) && asking?.key !== p.key && h("button", { class: "btn merge", onclick: () => askMerge(p) }, "Merge"),
+      p.session?.inOrca && iconButton(I.session, "Open session in Orca", () => send("openSession", { key: p.key })),
       iconButton(I.copy, "Copy link", () => send("copy", { keys: [p.key] })),
       iconButton(I.close, "Stop tracking", () => send("remove", { keys: [p.key] }))),
     h("button", { class: "icon chev" + (open ? " open" : ""), style: "height:22px", "aria-expanded": String(open), "aria-label": "Merge checks", title: "Merge checks",
@@ -271,6 +275,7 @@ function mergeArea(p) {
     h("button", { class: "btn go", onclick: () => { const a = asking; asking = null; merging.add(a.key); send("merge", a); render(); } }, "Merge"));
   const problem = mergeProblem[p.key];
   return problem && h("div", { class: "problem", role: "alert" }, h("span", {}, problem.text),
+    problem.resume && h("button", { class: "link", onclick: () => send("copyResume", { key: p.key }) }, "Copy resume command"),
     problem.scope && h("button", { class: "link", onclick: () => { delete mergeProblem[p.key]; editing[p.host] = true; showSettings(); } }, "Update token"),
     h("button", { class: "link", onclick: () => { delete mergeProblem[p.key]; render(); } }, "Dismiss"));
 }
@@ -283,7 +288,10 @@ function details(p) {
       h("span", { class: "lab", dir: "auto" }, c.label), h("span", { class: "det", dir: "auto" }, c.detail || ""))),
     h("div", { class: "meta", style: s?.checks?.length ? "" : "border:0;padding:0;margin:0" },
       h("span", { class: "branch", title: s ? `${s.sourceBranch} into ${s.targetBranch}, by ${s.author}` : "" }, s ? `${s.sourceBranch} into ${s.targetBranch}, ${s.author}` : "No details yet"),
-      groupSelect(p.groupID || "", v => send("move", { keys: [p.key], groupID: v }), "Group")));
+      groupSelect(p.groupID || "", v => send("move", { keys: [p.key], groupID: v }), "Group")),
+    p.session && h("div", { class: "sess" },
+      p.session.inOrca && h("button", { class: "link", onclick: () => send("openSession", { key: p.key }) }, "Open session in Orca"),
+      p.session.claudeSession && h("button", { class: "link", onclick: () => send("copyResume", { key: p.key }) }, "Copy resume command")));
 }
 
 function groupSelect(value, onpick, label) {
@@ -487,6 +495,10 @@ const app = {
     merging.delete(key);
     if (problem) mergeProblem[key] = { text: problem, scope };
     if (!renaming) render();
+  },
+  sessionProblem(key, text) {
+    mergeProblem[key] = { text, resume: !!model.prs.find(p => p.key === key)?.session?.claudeSession };
+    render();
   },
   opened() { lastHeight = 0; if (inSettings) renderSettings(); else { render(); $("paste").focus(); } },
 };

@@ -24,6 +24,8 @@ Keep it up to date without asking me.
 
 **When you create a PR:** right after it is created, call `add_prs` with its full link.
 
+**When I ask to link a PR to this session:** call `link_session` with its link. New PRs are linked by themselves.
+
 **When you decline or delete a PR:** call `remove_prs` with its link.
 Don't remove merged PRs. The app marks those by itself.
 
@@ -57,6 +59,7 @@ Merge this into `~/.claude/settings.json`. The bulk and group-changing tools are
     "allow": [
       "mcp__pr2bar__list_prs",
       "mcp__pr2bar__add_prs",
+      "mcp__pr2bar__link_session",
       "mcp__pr2bar__move_prs",
       "mcp__pr2bar__remove_prs"
     ]

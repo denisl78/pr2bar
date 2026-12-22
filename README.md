@@ -8,6 +8,7 @@ Follow your pull requests from the Mac menu bar: what's ready to merge, what's b
 - **See why** a pull request can't be merged: approvals, builds, open tasks, conflicts
 - **Get notified** when a status changes
 - **Merge** from the menu bar, with a confirmation
+- **Jump back** to the [Orca](https://github.com/stablyai/orca) session that created a pull request
 - **Let your AI assistant update the list** through the built-in MCP server
 
 > **Supported services:** only Bitbucket for now, both Cloud and Data Center. GitHub support is planned.
@@ -69,8 +70,19 @@ In Settings, copy the Claude Code command or the JSON config for other tools. It
 
     claude mcp add --scope user pr2bar -- "/Applications/pr2bar.app/Contents/MacOS/pr2bar" --mcp
 
-Tools: `list_prs`, `add_prs`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
+Tools: `list_prs`, `add_prs`, `link_session`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
 The server only edits the list. It can't read your Bitbucket token or change anything in Bitbucket.
+
+### Open the session behind a pull request
+
+When a coding agent adds a pull request with `add_prs`, pr2bar remembers the session. In Orca, hover over the pull
+request and click the terminal icon to go back to it. If the terminal is closed, its workspace opens instead. For Claude
+Code sessions, Copy resume command gives you the command that continues the conversation in any terminal.
+
+For pull requests you already track, ask the agent in the right session to link them; it uses `link_session`.
+Other agents must pass Orca's variables on to MCP servers. In Codex, add this to `[mcp_servers.pr2bar]`:
+
+    env_vars = ["ORCA_AGENT_PANE", "ORCA_PANE_KEY", "ORCA_WORKTREE_ID", "ORCA_AGENT_SESSION_ID"]
 
 ### Claude Code instructions (optional)
 
