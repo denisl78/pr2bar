@@ -30,7 +30,7 @@ final class MCPServer {
             let asked = params["protocolVersion"] as? String ?? ""
             return ok(["protocolVersion": known.contains(asked) ? asked : known.last!,
                        "capabilities": ["tools": [String: Any]()],
-                       "serverInfo": ["name": "pr-tracker", "title": "PR Tracker", "version": "1.2.0"],
+                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.3.0"],
                        "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Only Bitbucket is supported for now. After opening a pull request for the user, offer to add it with add_prs."])
         case "ping": return ok([:])
         case "tools/list": return ok(["tools": Self.tools])
@@ -246,7 +246,7 @@ final class MCPServer {
         let loose = shown.filter { $0.groupID == nil }
         if group == nil, !loose.isEmpty { groups.append(["group": NSNull(), "prs": list(loose)]) }
         var out: [String: Any] = ["groups": groups]
-        if !store.appIsRunning { out["note"] = "The PR Tracker app isn't running, so statuses may be old. Changes are saved and checked when it opens." }
+        if !store.appIsRunning { out["note"] = "The pr2bar app isn't running, so statuses may be old. Changes are saved and checked when it opens." }
         return out
     }
 }

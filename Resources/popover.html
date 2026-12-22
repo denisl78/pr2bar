@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
-<title>PR Tracker</title>
+<title>pr2bar</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -371,7 +371,7 @@ function footer() {
     !inSettings && merged > 0 && h("button", { class: "link", onclick: () => send("clearMerged") }, `Clear ${merged} merged`),
     !inSettings && iconButton(I.sync, "Check now", () => send("refresh"), model.refreshing ? "busy" : ""),
     !inSettings && iconButton(I.gear, "Settings", showSettings),
-    inSettings && h("button", { class: "link", onclick: () => send("quit") }, "Quit PR Tracker")].filter(Boolean));
+    inSettings && h("button", { class: "link", onclick: () => send("quit") }, "Quit pr2bar")].filter(Boolean));
 }
 let lastHeight = 0;
 function fit() {

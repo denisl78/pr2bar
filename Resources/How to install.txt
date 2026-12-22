@@ -1,10 +1,10 @@
-PR Tracker follows your pull requests from the Mac menu bar.
+pr2bar follows your pull requests from the Mac menu bar.
 It works with Bitbucket for now.
 It needs macOS 13 or later.
 
 INSTALL
-1. Drag PR Tracker onto the Applications folder in this window.
-2. Open PR Tracker from Applications.
+1. Drag pr2bar onto the Applications folder in this window.
+2. Open pr2bar from Applications.
 3. If macOS says it can't verify the app, click Done. Then open System Settings,
    Privacy & Security, scroll down to Security, and click Open Anyway.
    You only do this once. Do it only if you got this file from someone you trust.
@@ -29,4 +29,4 @@ CLAUDE CODE AND OTHER AI TOOLS (OPTIONAL)
 In Settings, copy the Claude Code command or the JSON config.
 
 REMOVE
-Quit PR Tracker from its Settings, then move it from Applications to the Trash.
+Quit pr2bar from its Settings, then move it from Applications to the Trash.

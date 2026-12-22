@@ -1,13 +1,13 @@
-# Optional: let Claude Code keep PR Tracker up to date
+# Optional: let Claude Code keep pr2bar up to date
 
-With these instructions, Claude Code adds the pull requests it creates to PR Tracker, removes the ones it
+With these instructions, Claude Code adds the pull requests it creates to pr2bar, removes the ones it
 declines, and groups related ones. The app works fine without them.
 
 ## 1. Connect the MCP server
 
-In PR Tracker, open Settings, click **Copy Claude Code command**, and run it in Terminal. It looks like this:
+In pr2bar, open Settings, click **Copy Claude Code command**, and run it in Terminal. It looks like this:
 
-    claude mcp add --scope user pr-tracker -- "/Applications/PR Tracker.app/Contents/MacOS/PRTracker" --mcp
+    claude mcp add --scope user pr2bar -- "/Applications/pr2bar.app/Contents/MacOS/pr2bar" --mcp
 
 Check it with `claude mcp list`.
 
@@ -16,9 +16,9 @@ Check it with `claude mcp list`.
 Copy this into `~/.claude/CLAUDE.md`, which Claude Code reads in every project:
 
 ```markdown
-## PR Tracker
+## pr2bar
 
-I follow my pull requests in a menu bar app, through the `pr-tracker` MCP server.
+I follow my pull requests in a menu bar app, through the `pr2bar` MCP server.
 It supports Bitbucket pull requests only. Skip it for other services.
 Keep it up to date without asking me.
 
@@ -44,7 +44,7 @@ Don't remove merged PRs. The app marks those by itself.
   or `rename_group` unless I ask.
 - If the tracker isn't available or a call fails, say so in one line and carry on with the task.
 
-After updating it, mention it in a few words, such as "Added to PR Tracker under Checkout redesign".
+After updating it, mention it in a few words, such as "Added to pr2bar under Checkout redesign".
 ```
 
 ## 3. Optional: skip the permission prompts
@@ -55,10 +55,10 @@ Merge this into `~/.claude/settings.json`. The bulk and group-changing tools are
 {
   "permissions": {
     "allow": [
-      "mcp__pr-tracker__list_prs",
-      "mcp__pr-tracker__add_prs",
-      "mcp__pr-tracker__move_prs",
-      "mcp__pr-tracker__remove_prs"
+      "mcp__pr2bar__list_prs",
+      "mcp__pr2bar__add_prs",
+      "mcp__pr2bar__move_prs",
+      "mcp__pr2bar__remove_prs"
     ]
   }
 }

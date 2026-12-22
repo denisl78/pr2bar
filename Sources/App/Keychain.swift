@@ -5,19 +5,26 @@ import Security
 /// Bitbucket tokens, kept in the macOS login Keychain and cached in memory while the app runs.
 final class Credentials: @unchecked Sendable {
     private struct Saved: Codable { var email: String; var token: String }
-    private static let service = "PR Tracker"
+    private static let service = "pr2bar"
+    /// The app's name before version 1.3. A token saved then is moved over when first needed.
+    private static let oldService = "PR Tracker"
     private let lock = NSLock()
     private var cache: [String: Credential?] = [:]
 
     /// Hosts that have a token. Only names are kept in preferences, never tokens.
     var hosts: [String] {
-        get { UserDefaults.standard.stringArray(forKey: "hosts") ?? [] }
+        get {
+            if let saved = UserDefaults.standard.stringArray(forKey: "hosts") { return saved }
+            let old = MenuBarApp.oldIdentifiers.compactMap { UserDefaults(suiteName: $0)?.stringArray(forKey: "hosts") }.first ?? []
+            UserDefaults.standard.set(old, forKey: "hosts")
+            return old
+        }
         set { UserDefaults.standard.set(newValue, forKey: "hosts") }
     }
 
-    private func query(_ host: String) -> [String: Any] {
+    private func query(_ host: String, service: String = Credentials.service) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: Self.service,
+         kSecAttrService as String: service,
          kSecAttrAccount as String: host]
     }
 
@@ -25,27 +32,38 @@ final class Credentials: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if let known = cache[host] { return known }
-        var q = query(host)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        var found: Credential?
-        if SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data,
-           let saved = try? JSONDecoder().decode(Saved.self, from: data) {
-            found = Credential(email: saved.email, token: saved.token)
+        var found = read(host, service: Self.service)
+        if found == nil, let old = read(host, service: Self.oldService) {
+            found = old
+            if write(old, for: host) { SecItemDelete(query(host, service: Self.oldService) as CFDictionary) }
         }
         cache.updateValue(found, forKey: host)
         return found
     }
 
-    /// Returns false if the Keychain refused.
-    func save(_ credential: Credential, for host: String) -> Bool {
+    private func read(_ host: String, service: String) -> Credential? {
+        var q = query(host, service: service)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data,
+              let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return nil }
+        return Credential(email: saved.email, token: saved.token)
+    }
+
+    private func write(_ credential: Credential, for host: String) -> Bool {
         guard let data = try? JSONEncoder().encode(Saved(email: credential.email, token: credential.token)) else { return false }
         SecItemDelete(query(host) as CFDictionary)
         var q = query(host)
         q[kSecValueData as String] = data
-        q[kSecAttrLabel as String] = "PR Tracker (\(host))"
-        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { return false }
+        q[kSecAttrLabel as String] = "pr2bar (\(host))"
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// Returns false if the Keychain refused.
+    func save(_ credential: Credential, for host: String) -> Bool {
+        guard write(credential, for: host) else { return false }
+        SecItemDelete(query(host, service: Self.oldService) as CFDictionary)
         lock.lock()
         cache.updateValue(credential, forKey: host)
         lock.unlock()
@@ -55,6 +73,7 @@ final class Credentials: @unchecked Sendable {
 
     func remove(_ host: String) {
         SecItemDelete(query(host) as CFDictionary)
+        SecItemDelete(query(host, service: Self.oldService) as CFDictionary)
         lock.lock()
         cache.updateValue(nil, forKey: host)
         lock.unlock()
