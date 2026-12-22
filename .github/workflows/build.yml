@@ -27,8 +27,12 @@ jobs:
         with:
           name: PR-Tracker
           path: PR-Tracker-*.dmg
-      - name: Publish the release
+      - name: Attach the disk image to the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" PR-Tracker-*.dmg --title "PR Tracker ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "PR Tracker ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
+          fi
+          gh release upload "$GITHUB_REF_NAME" PR-Tracker-*.dmg --clobber
