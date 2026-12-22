@@ -4,7 +4,13 @@ import Foundation
 /// It edits the shared list only. It has no access to the Bitbucket token.
 final class MCPServer {
     private let store: Store
-    init(store: Store) { self.store = store }
+    /// Where this server was started from: the coding agent session that uses it.
+    private let session: AgentSession?
+    init(store: Store, session: AgentSession? = AgentSession(environment: ProcessInfo.processInfo.environment,
+                                                             directory: FileManager.default.currentDirectoryPath)) {
+        self.store = store
+        self.session = session
+    }
 
     func run() {
         while let line = readLine(strippingNewline: true) {
@@ -30,7 +36,7 @@ final class MCPServer {
             let asked = params["protocolVersion"] as? String ?? ""
             return ok(["protocolVersion": known.contains(asked) ? asked : known.last!,
                        "capabilities": ["tools": [String: Any]()],
-                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.3.0"],
+                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.4.0"],
                        "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Only Bitbucket is supported for now. After opening a pull request for the user, offer to add it with add_prs."])
         case "ping": return ok([:])
         case "tools/list": return ok(["tools": Self.tools])
@@ -80,9 +86,12 @@ final class MCPServer {
               "status": ["type": "string", "enum": ["ready", "running", "blocked", "conflict", "draft", "merged", "declined", "unknown"],
                          "description": "Only this status."]], readOnly: true),
         tool("add_prs", "Add pull requests",
-             "Track one or more Bitbucket pull requests, optionally in a group. The group is created if it doesn't exist. A link that is already tracked moves to the given group.",
+             "Track one or more Bitbucket pull requests, optionally in a group. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
              ["links": ["type": "array", "items": ["type": "string"], "minItems": 1, "description": "Bitbucket pull request links (Cloud or Data Center)."],
               "group": string("Name of the group or piece of work, e.g. \"Checkout redesign\".")], required: ["links"]),
+        tool("link_session", "Link to this session",
+             "Connect tracked pull requests to this coding session, so the user can open it from the app. add_prs already does this for new ones; use this only for pull requests that were tracked before, when this session is the one that works on them.",
+             ["links": links], required: ["links"]),
         tool("remove_prs", "Remove pull requests", "Stop tracking pull requests. Nothing changes in Bitbucket.",
              ["links": links], required: ["links"], destructive: true),
         tool("move_prs", "Move pull requests", "Move tracked pull requests to a group, created if needed. Leave group empty to ungroup them.",
@@ -130,7 +139,7 @@ final class MCPServer {
             guard !found.isEmpty else {
                 throw ToolError(message: "None of these is a Bitbucket pull request link: \(bad.joined(separator: ", ")). Expected https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>, or a Data Center link.")
             }
-            let result = try store.edit { state in state.add(found, groupID: state.groupID(named: string("group"))) }
+            let result = try store.edit { state in state.add(found, groupID: state.groupID(named: string("group")), session: session) }
             let keys = Set(found.map(\.key))
             // The app notices the change by itself; give it a moment so the reply can include the status.
             wait(seconds: 10) { state in state.prs.allSatisfy { !keys.contains($0.key) || $0.snapshot != nil || $0.error != nil } }
@@ -141,6 +150,18 @@ final class MCPServer {
             out["already_tracked"] = result.unchanged.count
             if !bad.isEmpty { out["not_pull_request_links"] = bad }
             return out
+
+        case "link_session":
+            let given = try refs()
+            guard let session else { throw ToolError(message: "This isn't a session pr2bar can open. It works in Claude Code, and in agents running inside Orca.") }
+            return try store.edit { state in
+                let (keys, missing) = tracked(state, given)
+                guard !keys.isEmpty else { throw ToolError(message: "Not tracked: \(missing.joined(separator: ", "))") }
+                for i in state.prs.indices where keys.contains(state.prs[i].key) { state.prs[i].session = session }
+                var out: [String: Any] = ["linked": keys.count, "opens_in": session.inOrca ? "Orca" : "a terminal, with a copied command"]
+                if !missing.isEmpty { out["not_tracked"] = missing }
+                return out
+            }
 
         case "remove_prs":
             let given = try refs()
@@ -231,6 +252,7 @@ final class MCPServer {
                     }
                 } else if pr.error == nil { out["status"] = "not checked yet" }
                 if let e = pr.error { out["error"] = e }
+                if let linked = pr.session { out["session_linked"] = linked == session ? "this session" : "another session" }
                 return out
             }
         }

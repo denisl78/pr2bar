@@ -345,6 +345,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
                 popover.performClose(nil)
                 NSWorkspace.shared.open(url)
             }
+        case "openSession":
+            openSession(key: body["key"] as? String ?? "")
+        case "copyResume":
+            let key = body["key"] as? String ?? ""
+            if let command = state().prs.first(where: { $0.key == key })?.session?.resumeCommand {
+                copy(command)
+                toast("Copied. Paste it in a terminal.")
+            }
         case "copy":
             let all = state().prs
             let urls = keys.compactMap { key in all.first { $0.key == key }?.url }
@@ -408,6 +416,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
             push()
         default:
             break
+        }
+    }
+
+    /// Brings the coding session of a pull request to the front in Orca.
+    private func openSession(key: String) {
+        guard let session = state().prs.first(where: { $0.key == key })?.session else { return }
+        let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.stablyai.orca")
+        let bundled = app?.appendingPathComponent("Contents/Resources/bin/orca").path
+        guard let app, let command = [bundled, "/usr/local/bin/orca"].compactMap({ $0 }).first(where: FileManager.default.isExecutableFile) else {
+            run("app.sessionProblem(\(json(key)), \(json("Orca isn't installed on this Mac.")))")
+            return
+        }
+        let starting = NSRunningApplication.runningApplications(withBundleIdentifier: "com.stablyai.orca").isEmpty
+        toast(starting ? "Starting Orca" : "Opening in Orca")
+        if starting { NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil) }
+        Task { @MainActor in
+            let outcome = await Task.detached { Orca(run: Orca.command(at: command)).open(session, starting: starting) }.value
+            var problem: String?
+            switch outcome {
+            case .opened: break
+            case .workspaceOnly where session.orcaPane == nil: break   // a chat: its workspace is as close as Orca lets us get
+            case .workspaceOnly: problem = "The session's terminal is closed. Its workspace is open in Orca."
+            case .notFound: problem = "Orca no longer has this session's workspace."
+            case .notRunning: problem = "Orca didn't answer. Open it and try again."
+            }
+            if outcome == .opened || outcome == .workspaceOnly {
+                NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+            }
+            if let problem { run("app.sessionProblem(\(json(key)), \(json(problem)))") }
+            if outcome == .notFound || outcome == .notRunning { showPopover() } else { popover.performClose(nil) }
         }
     }
 

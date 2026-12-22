@@ -220,6 +220,59 @@ let busy = try home("PR Tracker"), oldApp = try Store(directory: busy.appendingP
 expect(oldApp.claimRunning(), true, "old app runs")
 expect(Store.locate(in: busy).lastPathComponent, "PR Tracker", "the list isn't moved while the old app runs")
 
+// MARK: Coding agent sessions
+let leaf = "3540ecf3-47c3-4876-b825-81bf5d6b3595", chat = "4721a313-bd20-426e-b9c5-24ebcb598a52"
+let env = ["ORCA_PANE_KEY": "tab1:\(leaf)", "ORCA_WORKTREE_ID": "repo::/w/fix it", "CLAUDE_CODE_SESSION_ID": chat]
+let inOrca = AgentSession(environment: env, directory: "/w/it's")!
+expect(inOrca.orcaPane, "tab1:\(leaf)", "pane is read"); expect(inOrca.inOrca, true, "in Orca")
+expect(inOrca.resumeCommand, "cd '/w/it'\\''s' && claude --resume \(chat)", "resume command is quoted")
+expect(AgentSession(environment: [:], directory: "/w"), nil, "no session outside an agent")
+expect(AgentSession(environment: ["CLAUDE_CODE_SESSION_ID": "x; rm"], directory: "/w"), nil, "odd ids are ignored")
+expect(AgentSession(environment: ["CLAUDE_CODE_SESSION_ID": chat], directory: "/w")?.inOrca, false, "Claude Code outside Orca")
+expect(AgentSession(environment: ["ORCA_AGENT_SESSION_ID": "s"], directory: "/w")?.inOrca, true, "an Orca chat")
+
+var calls: [String] = []
+func orca(_ lists: [[String]?], activate: Bool = true, navigated: Bool = true) -> Orca {
+    calls = []
+    var left = lists
+    return Orca(run: { a in
+        calls.append(a.filter { $0 != "--json" }.joined(separator: " "))
+        switch a[1] {
+        case "list":
+            let now = left.count > 1 ? left.removeFirst() : left[0]
+            return now.map { JSONValue(["result": ["terminals": $0.map { ["handle": "term_" + $0.prefix(4), "leafId": $0, "tabId": "other"] }]]) }
+        case "switch": return JSONValue(["result": ["focus": ["navigated": navigated]]])
+        default: return activate ? JSONValue(["result": [:] as [String: Any]]) : nil
+        }
+    }, pause: { _ in })
+}
+expect(orca([["aaaa", leaf]]).open(inOrca, starting: false), .opened, "finds the terminal, even in another tab")
+expect(calls.last, "terminal switch --terminal term_3540", "switches to it")
+expect(orca([["aaaa"], [leaf]]).open(inOrca, starting: false), .opened, "wakes a sleeping one")
+expect(calls[1], "worktree activate --worktree id:repo::/w/fix it", "through its workspace")
+expect(orca([["aaaa"]]).open(inOrca, starting: false), .workspaceOnly, "closed terminal")
+expect(orca([[]], activate: false).open(inOrca, starting: false), .notFound, "deleted workspace")
+expect(orca([nil]).open(inOrca, starting: false), .notRunning, "Orca isn't running")
+expect(orca([nil, nil, [leaf]]).open(inOrca, starting: true), .opened, "waits for Orca to start")
+let inChat = AgentSession(environment: ["ORCA_AGENT_SESSION_ID": "s"], directory: "/w")!
+expect(orca([[leaf]]).open(inChat, starting: false), .workspaceOnly, "a chat opens its workspace")
+expect(calls.last, "worktree activate --worktree path:/w", "by folder")
+
+func ask(_ s: AgentSession?, _ tool: String, _ link: String) -> String {
+    let body: [String: Any] = ["id": 1, "method": "tools/call", "params": ["name": tool, "arguments": ["links": [link]]]]
+    return String(data: MCPServer(store: store, session: s).handle(try! JSONSerialization.data(withJSONObject: body))!, encoding: .utf8)!
+}
+let L = "https://bitbucket.org/acme/api/pull-requests/"
+_ = ask(inOrca, "add_prs", L + "70"); expect(try Tests.pr("requests/70").session, inOrca, "a new one remembers its session")
+_ = ask(inChat, "add_prs", L + "70"); expect(try Tests.pr("requests/70").session, inOrca, "adding again from elsewhere doesn't take it over")
+_ = ask(inChat, "link_session", L + "70"); expect(try Tests.pr("requests/70").session, inChat, "linking does")
+expect(ask(nil, "link_session", L + "70").contains("isError"), true, "no session to link")
+let script = dir.appendingPathComponent("orca")
+try "#!/bin/sh\n[ \"$1\" = bad ] && exit 1\n[ \"$1\" = slow ] && exec sleep 20\necho '{\"ok\":true,\"result\":{\"n\":2}}'\n".write(to: script, atomically: true, encoding: .utf8)
+try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+let real = Orca.command(at: script.path, timeout: 1)
+expect(real(["ok"])?["result"]["n"].int, 2, "runs a real command"); expect(real(["bad"])?.exists, nil, "a failure is nil"); expect(real(["slow"])?.exists, nil, "a stuck command is stopped")
+
 // MARK: Two writers at once
 try store.edit { $0 = AppState() }
 DispatchQueue.concurrentPerform(iterations: 60) { i in

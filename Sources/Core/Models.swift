@@ -63,6 +63,8 @@ struct TrackedPR: Codable {
     var error: String?
     /// The last definite status, so a brief "unknown" or "running" never causes a repeat notification.
     var baseline: Status?
+    /// The coding agent session it was added from, if any.
+    var session: AgentSession?
 }
 
 struct Group: Codable {
@@ -97,7 +99,7 @@ struct Removed {
 extension AppState {
     struct AddResult { var added: [String] = []; var moved: [String] = []; var unchanged: [String] = [] }
 
-    mutating func add(_ links: [PRLink], groupID: String?) -> AddResult {
+    mutating func add(_ links: [PRLink], groupID: String?, session: AgentSession? = nil) -> AddResult {
         var result = AddResult()
         for link in links {
             if let i = prs.firstIndex(where: { $0.key == link.key }) {
@@ -109,7 +111,7 @@ extension AppState {
                 }
             } else {
                 prs.append(TrackedPR(key: link.key, url: link.url, repo: link.repo, number: link.number,
-                                     host: link.host, groupID: groupID, addedAt: Date()))
+                                     host: link.host, groupID: groupID, addedAt: Date(), session: session))
                 result.added.append(link.key)
             }
         }
