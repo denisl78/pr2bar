@@ -1,0 +1,109 @@
+# PR Tracker
+
+Follow your pull requests from the Mac menu bar: what's ready to merge, what's blocked, and why.
+
+![PR Tracker in light and dark mode](docs/screenshot.png)
+
+- **Group** related pull requests by piece of work, even across repos
+- **See why** a pull request can't be merged: approvals, builds, open tasks, conflicts
+- **Get notified** when a status changes
+- **Merge** from the menu bar, with a confirmation
+- **Let your AI assistant update the list** through the built-in MCP server
+
+> **Supported services:** only Bitbucket for now, both Cloud and Data Center. GitHub support is planned.
+
+## Install
+
+Needs macOS 13 or later.
+
+**Download:** get the `.dmg` from [Releases](https://github.com/idanso/pr-tracker/releases) and drag PR Tracker to
+Applications. The app isn't notarized by Apple yet, so macOS blocks it the first time: try to open it once, then go to
+System Settings, Privacy & Security, and click **Open Anyway**.
+
+**Or build it yourself**, with Apple's command line tools (`xcode-select --install`):
+
+    git clone https://github.com/idanso/pr-tracker.git
+    cd pr-tracker
+    bash install.sh
+
+This puts the app in `~/Applications`. Run it again to update. `bash install.sh --remove` deletes the app but keeps
+your list and tokens.
+
+## Connect Bitbucket
+
+Open the app, then Settings (the sliders icon).
+
+**Bitbucket Cloud:** create an API token *with scopes* at
+https://id.atlassian.com/manage-profile/security/api-tokens, choose Bitbucket, and tick
+`read:pullrequest:bitbucket` and `read:repository:bitbucket`. For the Merge button, also tick
+`write:pullrequest:bitbucket`. Enter your Atlassian email and the token.
+
+**Bitbucket Data Center:** paste any pull request link from your server first. Settings then shows a
+field for that server. Use an HTTP access token with read access, or write access to merge.
+
+Rebuilding the app can make macOS ask once for Keychain access. Choose Always Allow.
+
+## Use
+
+- Copy one or more links (or a whole message containing them), open the app, press ⌘V.
+- Pick the group next to the paste field, or choose New group. Drag a pull request to another group.
+- Click a pull request to open it. The arrow on the right shows its merge checks.
+- Hover over a ready pull request and click Merge, then confirm. The app checks Bitbucket again first and stops if
+  the pull request changed. It uses the repository's default merge strategy.
+- The number in the menu bar is how many are ready to merge.
+
+| Icon | Meaning |
+| --- | --- |
+| Blue arrow | Ready to merge |
+| Grey ring | Checks running, or in the merge queue |
+| Amber bar | Blocked, with the reason |
+| Red triangle | Merge conflict |
+| Green tick | Merged |
+| Dashed ring | Draft |
+| Grey cross | Declined |
+| Grey question mark | Bitbucket couldn't say |
+
+## MCP server
+
+In Settings, copy the Claude Code command or the JSON config for other tools. It has the right path for your Mac, such as:
+
+    claude mcp add --scope user pr-tracker -- "/Applications/PR Tracker.app/Contents/MacOS/PRTracker" --mcp
+
+Tools: `list_prs`, `add_prs`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
+The server only edits the list. It can't read your Bitbucket token or change anything in Bitbucket.
+
+### Claude Code instructions (optional)
+
+[docs/claude-code-instructions.md](docs/claude-code-instructions.md) has ready-made instructions that make Claude Code
+add, group and remove pull requests by itself as it works.
+
+## How it works
+
+- The app only reads from Bitbucket, except when you confirm a merge. The MCP server can't merge.
+- Tokens are in the login Keychain. The list is in `~/Library/Application Support/PR Tracker/prs.json`.
+- Cloud merge checks come from Bitbucket's mergeability endpoint; Data Center ones from the `/merge` endpoint.
+- Merged and declined pull requests are no longer polled. With more than about 6 open pull requests, checks slow
+  down a little to stay well inside Bitbucket Cloud's hourly request limit.
+
+`Sources/Core` is the logic and MCP server, `Sources/App` the macOS part, `Resources/popover.html` the interface.
+`Tests/run.sh` runs the tests against a pretend Bitbucket.
+
+## Make a disk image
+
+    bash make-dmg.sh
+
+This makes `PR-Tracker-<version>.dmg` for Apple silicon and, where Apple's tools allow it, Intel Macs. It contains no
+tokens, links or settings. Each person adds their own Bitbucket token.
+
+Without an Apple Developer ID, macOS asks each person to approve the app once; the steps are in the disk image.
+With one, this avoids the approval:
+
+    SIGN_ID="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=profile bash make-dmg.sh
+
+## Not affiliated
+
+This is an independent project. It is not affiliated with or endorsed by Atlassian. Bitbucket is a trademark of Atlassian.
+
+## License
+
+[MIT](LICENSE)

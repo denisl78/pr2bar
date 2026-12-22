@@ -1,0 +1,464 @@
+#if canImport(AppKit)
+import AppKit
+import ServiceManagement
+import WebKit
+
+@MainActor
+enum MenuBarApp {
+    private static var delegate: AppDelegate?
+
+    static func start(store: Store) {
+        let app = NSApplication.shared
+        // From a disk image, or the temporary place macOS runs unmoved downloads from, the path changes
+        // every time, which would break Open at login and the MCP connection.
+        let path = Bundle.main.bundlePath
+        if path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/") {
+            app.setActivationPolicy(.accessory)
+            app.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Move PR Tracker to Applications first"
+            alert.informativeText = "In Finder, drag PR Tracker into the Applications folder, then open it from there."
+            alert.runModal()
+            return
+        }
+        guard store.claimRunning() else { return }   // another copy is already in the menu bar
+        let delegate = AppDelegate(store: store)
+        Self.delegate = delegate
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+/// What the popover page needs to draw itself.
+private struct PageModel: Encodable {
+    struct Connection: Encodable { var host: String; var cloud: Bool; var connected: Bool; var needed: Bool; var email: String? }
+    var groups: [Group]
+    var prs: [TrackedPR]
+    var settings: Settings
+    var lastRefresh: Date?
+    var refreshing: Bool
+    var connections: [Connection]
+    var launchAtLogin: Bool
+    var notificationsBlocked: Bool
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+    private let store: Store
+    private let credentials = Credentials()
+    private let client: BitbucketClient
+    private let refresher: Refresher
+    private let notifier = Notifier()
+
+    private var statusItem: NSStatusItem!
+    private let popover = NSPopover()
+    private var webView: WKWebView!
+    private var pageReady = false
+    private var popoverClosedAt = Date.distantPast
+
+    private var refreshing = false
+    private var refreshAgain = false
+    private var nextRefresh = Date.distantPast
+    private var pausedUntil = Date.distantPast      // after Bitbucket's request limit
+    private var handledRequest: Date?
+    private var undo = Removed()
+    private var notificationsBlocked = false
+    private var watcher: DispatchSourceFileSystemObject?
+    private var changePending = false
+    private var timer: Timer?
+
+    init(store: Store) {
+        self.store = store
+        let credentials = self.credentials
+        client = BitbucketClient { credentials.credential(for: $0) }
+        refresher = Refresher(store: store, client: client)
+        super.init()
+    }
+
+    // MARK: Start
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMainMenu()
+        buildStatusItem()
+        buildPopover()
+        handledRequest = state().refreshRequestedAt
+        watchFile()
+        notifier.requestPermission { [weak self] permission in self?.notificationsBlocked = permission == .denied }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        timer = Timer.scheduledTimer(timeInterval: 10, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        timer?.tolerance = 3
+        listChanged()
+        tick()
+        if state().prs.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.showPopover() }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPopover()
+        return false
+    }
+
+    /// Never shown, but it is what makes ⌘V, ⌘C, ⌘A and ⌘Q work inside the popover.
+    private func buildMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem(), editItem = NSMenuItem()
+        let appMenu = NSMenu(), edit = NSMenu(title: "Edit")
+        appMenu.addItem(withTitle: "Quit PR Tracker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        appItem.submenu = appMenu
+        editItem.submenu = edit
+        main.addItem(appItem)
+        main.addItem(editItem)
+        NSApp.mainMenu = main
+    }
+
+    private func buildStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = statusItem.button else { return }
+        let image = NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: "PR Tracker")
+        image?.isTemplate = true
+        button.image = image
+        button.imagePosition = .imageLeading
+        button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        button.target = self
+        button.action = #selector(statusItemClicked)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        if image == nil { button.title = "PR" }
+    }
+
+    private func buildPopover() {
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "app")
+        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 200), configuration: config)
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")   // lets the popover's own material show through
+        let controller = NSViewController()
+        controller.view = webView
+        popover.contentViewController = controller
+        popover.contentSize = NSSize(width: 390, height: 200)
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        loadPage()
+    }
+
+    private func loadPage() {
+        pageReady = false
+        guard let url = Bundle.main.url(forResource: "popover", withExtension: "html"),
+              let html = try? String(contentsOf: url, encoding: .utf8) else { return }
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    // The page is local and never navigates anywhere.
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { loadPage() }
+
+    // MARK: Popover
+
+    @objc private func statusItemClicked() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Check Now", action: #selector(checkNow), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Quit PR Tracker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else if Date().timeIntervalSince(popoverClosedAt) > 0.25 {
+            // Otherwise this same click has just closed it.
+            showPopover()
+        }
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button, !popover.isShown else { return }
+        notifier.permission { [weak self] in self?.notificationsBlocked = $0 == .denied }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        NSApp.activate(ignoringOtherApps: true)
+        popover.contentViewController?.view.window?.makeKey()
+        popover.contentViewController?.view.window?.makeFirstResponder(webView)
+        push()
+        run("app.opened()")
+    }
+
+    func popoverDidClose(_ notification: Notification) { popoverClosedAt = Date() }
+
+    private func run(_ script: String) {
+        if pageReady { webView.evaluateJavaScript(script, completionHandler: nil) }
+    }
+    private func json<T: Encodable>(_ value: T) -> String {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        return (try? encoder.encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "null"
+    }
+    private func toast(_ text: String, undo: Bool = false) { run("app.toast(\(json(text)), \(undo))") }
+
+    /// Sends the current list to the page.
+    private func push() {
+        let s = state()
+        let used = Set(s.prs.map(\.host))
+        let servers = used.union(credentials.hosts).subtracting(["bitbucket.org"]).sorted()
+        let connections = (["bitbucket.org"] + servers).map { host -> PageModel.Connection in
+            let saved = credentials.credential(for: host)
+            return .init(host: host, cloud: host == "bitbucket.org", connected: saved != nil, needed: used.contains(host), email: saved?.email)
+        }
+        run("app.update(" + json(PageModel(groups: s.groups, prs: s.prs, settings: s.settings, lastRefresh: s.lastRefresh,
+                                           refreshing: refreshing, connections: connections,
+                                           launchAtLogin: SMAppService.mainApp.status == .enabled,
+                                           notificationsBlocked: notificationsBlocked)) + ")")
+    }
+
+    // MARK: List
+
+    private func state() -> AppState { (try? store.read()) ?? AppState() }
+
+    @discardableResult
+    private func edit<T>(_ change: (inout AppState) -> T) -> T? {
+        do {
+            let result = try store.edit(change)
+            listChanged()
+            return result
+        } catch {
+            toast("Couldn't save the list: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Notices edits made by the MCP server.
+    private func watchFile() {
+        let fd = open(store.directory.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in
+            Task { @MainActor in self?.fileTouched() }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watcher = source
+    }
+    private func fileTouched() {
+        guard !changePending else { return }
+        changePending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.changePending = false
+            self?.listChanged()
+        }
+    }
+
+    private func listChanged() {
+        let s = state()
+        let ready = s.prs.filter { $0.snapshot?.status == .ready }.count
+        statusItem.button?.title = ready > 0 ? " \(ready)" : ""
+        statusItem.button?.toolTip = ready > 0 ? "\(ready) ready to merge" : "PR Tracker"
+        push()
+        if let asked = s.refreshRequestedAt, asked > (handledRequest ?? .distantPast) {
+            handledRequest = asked
+            refresh()
+        } else if s.prs.contains(where: { $0.snapshot == nil && $0.error == nil }), Date() >= pausedUntil {
+            refresh(onlyNew: true)
+        }
+    }
+
+    // MARK: Checking Bitbucket
+
+    @objc private func tick() {
+        if Date() >= nextRefresh, Date() >= pausedUntil { refresh() } else if popover.isShown { push() }
+    }
+    @objc private func didWake() { nextRefresh = Date().addingTimeInterval(5) }
+    @objc private func checkNow() { refresh() }
+
+    private func refresh(onlyNew: Bool = false) {
+        if refreshing {
+            if !onlyNew { refreshAgain = true }
+            return
+        }
+        refreshing = true
+        push()
+        Task { @MainActor in
+            let outcome = try? await refresher.run(onlyNew: onlyNew)
+            refreshing = false
+            let s = state()
+            if let wait = outcome?.waitBeforeNext { pausedUntil = Date().addingTimeInterval(wait) }
+            if !onlyNew { nextRefresh = Date().addingTimeInterval(Refresher.interval(for: s)) }
+            if s.settings.notifications, let events = outcome?.events, !events.isEmpty { notifier.show(events) }
+            if refreshAgain { refreshAgain = false; refresh() } else { listChanged() }
+        }
+    }
+
+    // MARK: Actions from the page
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+        let keys = body["keys"] as? [String] ?? []
+        let id = body["id"] as? String ?? ""
+        let groupID = (body["groupID"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let on = body["on"] as? Bool ?? false
+
+        switch action {
+        case "ready":
+            pageReady = true
+            push()
+            if popover.isShown { run("app.opened()") }
+        case "resize":
+            if let height = body["height"] as? Double { popover.contentSize = NSSize(width: 390, height: height) }
+        case "close":
+            popover.performClose(nil)
+        case "quit":
+            NSApp.terminate(nil)
+
+        case "add":
+            let links = PRLink.find(in: body["text"] as? String ?? "")
+            guard let result = edit({ s in
+                if let groupID, let i = s.groups.firstIndex(where: { $0.id == groupID }) { s.groups[i].collapsed = false }
+                return s.add(links, groupID: groupID)
+            }) else { return }
+            var parts: [String] = []
+            if !result.added.isEmpty { parts.append("Added " + plural(result.added.count, "pull request")) }
+            if !result.moved.isEmpty { parts.append("Moved " + plural(result.moved.count, "pull request")) }
+            if !result.unchanged.isEmpty { parts.append(plural(result.unchanged.count, "link") + " already tracked") }
+            toast(parts.joined(separator: ", "))
+        case "open":
+            let key = body["key"] as? String ?? ""
+            if let pr = state().prs.first(where: { $0.key == key }), let url = URL(string: pr.url) {
+                popover.performClose(nil)
+                NSWorkspace.shared.open(url)
+            }
+        case "copy":
+            let all = state().prs
+            let urls = keys.compactMap { key in all.first { $0.key == key }?.url }
+            copy(urls.joined(separator: "\n"))
+            toast("Copied " + plural(urls.count, "link"))
+        case "move":
+            edit { $0.move(keys, groupID: groupID) }
+        case "remove":
+            removed(edit { $0.remove(keys) })
+        case "clearMerged":
+            removed(edit { s in
+                s.remove(s.prs.filter { $0.snapshot?.status == .merged && (id.isEmpty || $0.groupID == id) }.map(\.key))
+            })
+        case "undo":
+            let back = undo
+            undo = Removed()
+            edit { $0.restore(back) }
+
+        case "newGroup":
+            if let new = edit({ $0.groupID(named: body["name"] as? String ?? "") }), let new { run("app.target(\(json(new)))") }
+        case "renameGroup":
+            let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let taken = edit { s -> Bool in
+                if let other = s.group(named: name), other.id != id { return true }
+                if !name.isEmpty, let i = s.groups.firstIndex(where: { $0.id == id }) { s.groups[i].name = name }
+                return false
+            }
+            if taken == true { toast("There is already a group called \(name)") }
+        case "toggleGroup":
+            edit { s in
+                if let i = s.groups.firstIndex(where: { $0.id == id }) { s.groups[i].collapsed = body["collapsed"] as? Bool ?? false }
+            }
+        case "removeGroup":
+            let gone = edit { $0.removeGroup(id, keepPRs: body["keep"] as? Bool ?? true) }
+            if let gone, !gone.isEmpty { undo = gone; toast("Removed \(gone.groups.first?.name ?? "group")", undo: true) }
+
+        case "merge":
+            merge(key: body["key"] as? String ?? "", head: body["head"] as? String, target: body["target"] as? String ?? "")
+        case "refresh":
+            refresh()
+        case "setInterval":
+            edit { $0.settings.intervalSeconds = max(60, body["seconds"] as? Int ?? 120) }
+            nextRefresh = Date().addingTimeInterval(Refresher.interval(for: state()))
+        case "setNotifications":
+            edit { $0.settings.notifications = on }
+        case "setLogin":
+            do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+            catch { toast("macOS refused: \(error.localizedDescription)") }
+            push()
+        case "openNotificationSettings":
+            openLink("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        case "openTokenPage":
+            openLink("https://id.atlassian.com/manage-profile/security/api-tokens")
+        case "copyMCP":
+            copyMCP(asCommand: body["kind"] as? String == "command")
+
+        case "saveCredential":
+            saveCredential(host: body["host"] as? String ?? "", email: body["email"] as? String ?? "", token: body["token"] as? String ?? "")
+        case "removeCredential":
+            credentials.remove(body["host"] as? String ?? "")
+            push()
+        default:
+            break
+        }
+    }
+
+    private func merge(key: String, head: String?, target: String) {
+        Task { @MainActor in
+            let outcome = (try? await refresher.merge(key: key, head: head, target: target)) ?? .stopped("Couldn't save the list")
+            var problem: String?
+            var needsScope = false
+            switch outcome {
+            case .merged: toast("Merged into \(target)")
+            case .accepted:
+                toast("Bitbucket accepted the merge")
+                nextRefresh = Date().addingTimeInterval(10)
+            case .stopped(let reason): problem = reason
+            case .needsScope(let reason): problem = reason; needsScope = true
+            }
+            listChanged()
+            run("app.mergeResult(\(json(key)), \(json(problem)), \(needsScope))")
+        }
+    }
+
+    private func removed(_ gone: Removed?) {
+        guard let gone, !gone.isEmpty else { return }
+        undo = gone
+        toast("Removed " + plural(gone.prs.count, "pull request"), undo: true)
+    }
+
+    private func openLink(_ string: String) {
+        if let url = URL(string: string) { NSWorkspace.shared.open(url) }
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func copyMCP(asCommand: Bool) {
+        let path = Bundle.main.executablePath ?? ""
+        if asCommand {
+            copy("claude mcp add --scope user pr-tracker -- \"\(path)\" --mcp")
+            toast("Copied. Paste it in Terminal.")
+        } else {
+            let config = ["mcpServers": ["pr-tracker": ["command": path, "args": ["--mcp"]] as [String: Any]]]
+            let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            copy(data.flatMap { String(data: $0, encoding: .utf8) } ?? "")
+            toast("Copied. Paste it in your tool's MCP settings.")
+        }
+    }
+
+    private func saveCredential(host: String, email: String, token: String) {
+        guard !host.isEmpty, !token.isEmpty else { return }
+        let credential = Credential(email: email, token: token)
+        let link = state().prs.first { $0.host == host }.flatMap { PRLink.find(in: $0.url).first }
+        Task { @MainActor in
+            var problem = await client.verify(host: host, contextPath: link?.contextPath ?? "", credential: credential)?.message
+            if problem == nil, !credentials.save(credential, for: host) { problem = "The Keychain refused to save the token" }
+            run("app.credentialResult(\(json(host)), \(json(problem)))")
+            if problem == nil {
+                edit { s in for i in s.prs.indices where s.prs[i].host == host { s.prs[i].error = nil } }
+                refresh()
+            }
+        }
+    }
+}
+#endif
