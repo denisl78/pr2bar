@@ -141,8 +141,8 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 .step h2 { font-size: 13px; font-weight: 600; line-height: 20px; width: 100%; text-align: left; }
 .step.later h2 { font-weight: 400; color: var(--second); }
 .step p { color: var(--second); font-size: 12px; margin: 2px 0 8px; }
-.step .acct .who { display: none; }
-.acct + .acct { margin-top: 14px; }
+.acct + .acct { margin-top: 10px; }
+.step button + .acct { margin-top: 8px; }
 .acct .who { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
 .acct .who span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .in { display: block; width: 100%; height: 27px; border: 0; border-radius: 6px; padding: 0 8px; margin-bottom: 6px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); outline: none; }
@@ -247,6 +247,9 @@ const merging = new Set(), mergeProblem = {};
 let renaming = null, inSettings = false, naming = false;
 let page = "settings", openStep = null, guideOffered = false;   // the other pages: settings and the first-run guide
 
+const SERVICE = { bitbucket: "Bitbucket", github: "GitHub" };
+const serviceOf = p => /\/pull\/\d+$/.test(p.url) ? "github" : "bitbucket";
+const nameOf = p => statusOf(p) === "declined" && serviceOf(p) === "github" ? "Closed" : NAME[statusOf(p)];
 const statusOf = p => p.snapshot?.status || "unknown";
 const ORDER = { ready: 0, conflict: 1, blocked: 2, running: 3, unknown: 4, draft: 5, merged: 6, declined: 7 };
 const inGroup = id => model.prs.filter(p => (p.groupID || "") === id)
@@ -264,8 +267,8 @@ function prRow(p) {
   const repo = p.repo.split("/").pop();
   const row = h("div", { class: "row", draggable: "true",
       ondragstart: e => { e.dataTransfer.setData("text/plain", p.url); e.dataTransfer.setData("application/x-pr", p.key); e.dataTransfer.effectAllowed = "copyMove"; } },
-    h("span", { class: "mark " + status, title: NAME[status] }, svg(16, 16, MARK[status])),
-    h("button", { class: "main", title: `${s?.title || p.url}\n${why}`, "aria-label": `${s?.title || p.url}. ${why}. Open in Bitbucket`, onclick: () => send("open", { key: p.key }) },
+    h("span", { class: "mark " + status, title: nameOf(p) }, svg(16, 16, MARK[status])),
+    h("button", { class: "main", title: `${s?.title || p.url}\n${why}`, "aria-label": `${s?.title || p.url}. ${why}. Open in ${SERVICE[serviceOf(p)]}`, onclick: () => send("open", { key: p.key }) },
       h("div", { class: "title", dir: "auto" }, s?.title || `${repo} #${p.number}`),
       h("div", { class: "sub" }, h("span", { class: "repo" }, repo), h("span", { class: "num" }, `#${p.number}`), h("span", { class: "why " + (p.error ? "blocked" : status) }, why))),
     h("div", { class: "acts" },
@@ -283,16 +286,17 @@ const canMerge = p => statusOf(p) === "ready" && !p.error && !merging.has(p.key)
   && !p.snapshot.checks.some(c => c.label === "Your merge permission" && c.state === "fail");
 function askMerge(p) {
   delete mergeProblem[p.key];
-  asking = { key: p.key, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch };
+  asking = { key: p.key, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch, how: p.snapshot.mergeMethod };
   render();
   document.querySelector(".confirm .btn")?.focus({ focusVisible: false });
 }
+const HOW = { squash: "Squash and merge into", rebase: "Rebase and merge into", queue: "Add to the merge queue for" };
 function mergeArea(p) {
   if (merging.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Merging"));
   if (asking?.key === p.key) return h("div", { class: "confirm", role: "group", "aria-label": "Confirm merge" },
-    h("span", { class: "q", title: asking.target }, `Merge into ${asking.target}?`),
+    h("span", { class: "q", title: asking.target }, `${HOW[asking.how] || "Merge into"} ${asking.target}?`),
     h("button", { class: "btn", onclick: () => { asking = null; render(); } }, "Cancel"),
-    h("button", { class: "btn go", onclick: () => { const a = asking; asking = null; merging.add(a.key); send("merge", a); render(); } }, "Merge"));
+    h("button", { class: "btn go", onclick: () => { const a = asking; asking = null; merging.add(a.key); send("merge", a); render(); } }, asking.how === "queue" ? "Add" : "Merge"));
   const problem = mergeProblem[p.key];
   return problem && h("div", { class: "problem", role: "alert" }, h("span", {}, problem.text),
     problem.resume && h("button", { class: "link", onclick: () => send("copyResume", { key: p.key }) }, "Copy resume command"),
@@ -336,7 +340,7 @@ function section(id, group) {
         onclick: () => send("toggleGroup", { id, collapsed: !closed }) }, I.chev()),
       renaming === id && group ? renameField(group)
         : h("span", { class: "name", dir: "auto", style: group ? "" : "padding-left:3px", title: group ? "Double-click to rename" : null, ondblclick: () => group && startRename(id) }, group ? group.name : "No group"),
-      closed ? h("span", { class: "dots" }, prs.slice(0, 12).map(p => h("span", { class: statusOf(p), title: NAME[statusOf(p)] }, svg(12, 16, MARK[statusOf(p)])))) : h("span", { class: "count" }, count),
+      closed ? h("span", { class: "dots" }, prs.slice(0, 12).map(p => h("span", { class: statusOf(p), title: nameOf(p) }, svg(12, 16, MARK[statusOf(p)])))) : h("span", { class: "count" }, count),
       h("span", { class: "fill" }),
       prs.length > 0 && iconButton(I.copy, "Copy all links", () => send("copy", { keys: prs.map(p => p.key) })),
       group && iconButton(I.more, "Group options", e => groupMenu(e.currentTarget, group, prs, merged))));
@@ -385,7 +389,7 @@ function render() {
   }
   const list = $("list");
   if (!model.prs.length && !model.groups.length) {
-    list.replaceChildren(h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Copy one or more pull request links and press ⌘V here. Bitbucket is supported for now."));
+    list.replaceChildren(h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Copy one or more pull request links and press ⌘V here. Bitbucket and GitHub are supported."));
   } else {
     list.replaceChildren(...model.groups.map(g => section(g.id, g)), ...(inGroup("").length ? [section("", null)] : []));
   }
@@ -424,12 +428,13 @@ function fit() {
 }
 
 // Adding
-const noLinks = text => /github\.com\/[^\s]+\/pull\/\d+|\/merge_requests\/\d+/i.test(text)
-  ? "Only Bitbucket pull requests are supported for now." : "No supported pull request links found.";
+const hasLinks = text => /\/pull(-requests)?\/\d+/i.test(text);
+const noLinks = text => /\/merge_requests\/\d+/i.test(text)
+  ? "Only Bitbucket and GitHub are supported for now." : "No supported pull request links found.";
 function setTarget(id) { target = id; naming = false; render(); }
 function add(text) {
   if (inSettings) openStep = null;
-  if (/\/pull-requests\/\d+/i.test(text)) { send("add", { text, groupID: target }); $("paste").value = ""; return true; }
+  if (hasLinks(text)) { send("add", { text, groupID: target }); $("paste").value = ""; return true; }
   return false;
 }
 $("paste").addEventListener("keydown", e => {
@@ -447,7 +452,7 @@ $("target").addEventListener("change", e => {
 // ⌘V anywhere on the main view adds links, whichever field has the focus.
 document.addEventListener("paste", e => {
   if (inSettings && page !== "guide") return;
-  const text = [e.clipboardData.getData("text/plain"), e.clipboardData.getData("text/html")].find(t => /\/pull-requests\/\d+/i.test(t));
+  const text = [e.clipboardData.getData("text/plain"), e.clipboardData.getData("text/html")].find(hasLinks);
   if (text) { e.preventDefault(); if (naming) { naming = false; render(); } add(text); }
   else if (!inSettings && document.activeElement === $("paste") && !naming) { e.preventDefault(); app.toast(noLinks(e.clipboardData.getData("text/plain"))); }
 });
@@ -468,30 +473,37 @@ function showPage(name) { closeMenu(); send("checkAgents"); page = name; inSetti
 function hideSettings() {
   if (page === "guide" && model.guide) { model.guide = false; send("guideDone"); }
   inSettings = false; $("settings").hidden = true; $("home").style.display = "contents"; render(); $("paste").focus(); }
+const label = c => c.cloud ? SERVICE[c.service] : c.host;
 function account(c) {
-  const form = !c.connected || editing[c.host];
+  const github = c.service === "github", needsEmail = c.cloud && !github;
+  // A service nobody uses yet stays one line, so the form only shows when it's wanted.
+  const form = editing[c.host] || (!c.connected && c.needed);
+  const edit = () => { editing[c.host] = true; renderSettings(); document.querySelector(`[data-host="${c.host}"] input`)?.focus(); };
   const head = h("div", { class: "who" }, svg(14, 16, c.connected ? MARK.merged : MARK.draft, c.connected ? "merged" : "draft"),
-    h("span", {}, c.connected && c.email ? `${c.host} as ${c.email}` : c.host),
-    c.connected && !form && h("button", { class: "link", onclick: () => { editing[c.host] = true; renderSettings(); } }, "Change"),
-    c.connected && !form && h("button", { class: "link", onclick: () => send("removeCredential", { host: c.host }) }, "Remove"));
+    h("span", {}, c.connected && c.email ? `${label(c)} as ${c.email}` : label(c)),
+    !form && h("button", { class: c.connected ? "link" : "btn", "aria-label": `${c.connected ? "Change" : "Connect"} ${label(c)}`, onclick: edit }, c.connected ? "Change" : "Connect"),
+    c.connected && !form && h("button", { class: "link", "aria-label": `Remove ${label(c)}`, onclick: () => send("removeCredential", { host: c.host }) }, "Remove"));
   if (!form) return h("div", { class: "acct" }, head);
-  const email = c.cloud && h("input", { class: "in", type: "email", placeholder: "Atlassian account email", "aria-label": "Atlassian account email", value: c.draftEmail ?? c.email ?? "", oninput: e => c.draftEmail = e.target.value });
-  const token = h("input", { class: "in", type: "password", autocomplete: "off", placeholder: c.cloud ? "API token" : "HTTP access token", "aria-label": "Token" });
+  const email = needsEmail && h("input", { class: "in", type: "email", placeholder: "Atlassian account email", "aria-label": "Atlassian account email", value: c.draftEmail ?? c.email ?? "", oninput: e => c.draftEmail = e.target.value });
+  const token = h("input", { class: "in", type: "password", autocomplete: "off", placeholder: github ? "Personal access token" : c.cloud ? "API token" : "HTTP access token", "aria-label": `${label(c)} token` });
   const save = () => {
-    const mail = c.cloud ? email.value.trim() : "", secret = token.value.trim();
-    if (c.cloud && !mail) return email.focus(); if (!secret) return token.focus();
+    const mail = needsEmail ? email.value.trim() : "", secret = token.value.trim();
+    if (needsEmail && !mail) return email.focus(); if (!secret) return token.focus();
     saving[c.host] = true; delete problems[c.host]; button.disabled = true; button.textContent = "Checking";
     send("saveCredential", { host: c.host, email: mail, token: secret });
   };
   const button = h("button", { class: "btn go", onclick: save, disabled: !!saving[c.host] }, saving[c.host] ? "Checking" : "Save token");
   token.addEventListener("keydown", e => e.key === "Enter" && save());
-  return h("div", { class: "acct" }, head,
-    c.cloud ? h("p", {}, "Create an API token with scopes for Bitbucket and tick ", h("code", {}, "read:pullrequest:bitbucket"), " and ", h("code", {}, "read:repository:bitbucket"), ". For the Merge button, also tick ", h("code", {}, "write:pullrequest:bitbucket"), ".")
-            : h("p", {}, "In Bitbucket, open your profile, then Manage account, HTTP access tokens. Read access is enough to track, and write access lets you merge."),
+  const help = github
+    ? [h("p", {}, "Create a classic token with the ", h("code", {}, "repo"), " scope, which is already ticked on that page. If your organization uses single sign-on, click Configure SSO next to the new token and authorize it."),
+       h("p", {}, "A fine-grained token works too, but GitHub doesn't let those read all check results.")]
+    : [c.cloud ? h("p", {}, "Create an API token with scopes for Bitbucket and tick ", h("code", {}, "read:pullrequest:bitbucket"), " and ", h("code", {}, "read:repository:bitbucket"), ". For the Merge button, also tick ", h("code", {}, "write:pullrequest:bitbucket"), ".")
+            : h("p", {}, "In Bitbucket, open your profile, then Manage account, HTTP access tokens. Read access is enough to track, and write access lets you merge.")];
+  return h("div", { class: "acct", "data-host": c.host }, head, help,
     email, token, problems[c.host] && h("div", { class: "err", role: "alert" }, problems[c.host]),
     h("div", { class: "btns" }, button,
-      c.connected && h("button", { class: "btn", onclick: () => { delete editing[c.host]; delete problems[c.host]; renderSettings(); } }, "Cancel"),
-      c.cloud && h("button", { class: "link", onclick: () => send("openTokenPage") }, "Create a token")));
+      editing[c.host] && h("button", { class: "btn", onclick: () => { delete editing[c.host]; delete problems[c.host]; renderSettings(); } }, "Cancel"),
+      (c.cloud || github) && h("button", { class: "link", onclick: () => send("openTokenPage", { host: c.host }) }, "Create a token")));
 }
 // Coding agents
 const and = list => list.length < 2 ? list.join("") : list.slice(0, -1).join(", ") + " and " + list.at(-1);
@@ -533,8 +545,8 @@ function renderGuide() {
   const next = i => h("div", { class: "links" }, h("button", { class: "link", onclick: () => { openStep = i + 1; renderSettings(); } }, done[i] ? "Next" : "Skip for now"));
   $("shead").replaceChildren(h("span", { style: "padding-left:6px" }, "Set up pr2bar"));
   $("sbody").replaceChildren(
-    step(0, "Connect Bitbucket", "Bitbucket is connected", () => [...model.connections.map(account),
-      !connected && h("p", { style: "margin-top:8px" }, "Using your company's own Bitbucket server? Go to step 3 and paste a link from it first."), next(0)].filter(Boolean)),
+    step(0, "Connect Bitbucket or GitHub", `${and(model.connections.filter(c => c.connected).map(label))} connected`, () => [...model.connections.map(account),
+      !connected && h("p", { style: "margin-top:8px" }, "Using your company's own server? Go to step 3 and paste a link from it first."), next(0)].filter(Boolean)),
     step(1, "Connect your coding agents", model.agents?.length ? "Your agents are connected" : "No coding agents on this Mac", () => [h("p", {}, "They can then add the pull requests they create by themselves. Each file is backed up first."), ...agentList(), next(1)]),
     step(2, "Add your first pull request", "You're tracking pull requests", () => {
       const field = h("input", { class: "in", placeholder: "Paste a pull request link", "aria-label": "Pull request link", onkeydown: e => { if (e.key === "Enter" && !add(field.value)) app.toast(noLinks(field.value)); } });
@@ -553,7 +565,7 @@ function renderSettings() {
   const st = model.settings;
   $("shead").replaceChildren(iconButton(I.back, "Back", hideSettings), "Settings");
   $("sbody").replaceChildren(
-    h("div", { class: "sec" }, h("h2", {}, "Bitbucket"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes in Bitbucket unless you confirm a merge."), model.connections.map(account)),
+    h("div", { class: "sec" }, h("h2", {}, "Accounts"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes on Bitbucket or GitHub unless you confirm a merge."), model.connections.map(account)),
     h("div", { class: "sec" }, h("h2", {}, "Coding agents"),
       h("p", {}, "Let them add, move and remove pull requests here. Each file is backed up before it changes."),
       agentList(), h("p", { style: "margin:10px 0 0" }, "For another tool, set it up by hand:"), otherAgents()),

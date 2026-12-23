@@ -3,7 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-// Run with Tests/run.sh. Uses the mock server, never the real Bitbucket.
+// Run with Tests/run.sh. Uses the mock server, never the real Bitbucket or GitHub.
 var failures = 0, passes = 0
 func expect<T: Equatable>(_ got: T, _ want: T, _ what: String, line: Int = #line) {
     if got == want { passes += 1 } else { failures += 1; print("FAIL line \(line): \(what)\n   got  \(got)\n   want \(want)") }
@@ -12,8 +12,9 @@ let base = CommandLine.arguments[1]
 let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("prt-" + UUID().uuidString)
 let store = try Store(directory: dir)
 let creds: [String: Credential] = ["bitbucket.org": Credential(email: "me@example.com", token: "good"),
-                                   "git.corp.io": Credential(email: "", token: "dc")]
-let client = BitbucketClient(baseOverride: base) { creds[$0] }
+                                   "git.corp.io": Credential(email: "", token: "dc"),
+                                   "github.com": Credential(email: "", token: "gh"), "ghe.corp.io": Credential(email: "", token: "gh")]
+let client = PRClient(baseOverride: base, retryDelay: 0) { creds[$0] }
 let refresher = Refresher(store: store, client: client)
 
 func set(_ routes: [String: Any]) async throws {
@@ -29,14 +30,19 @@ Hi! please review <https://bitbucket.org/acme/payments-api/pull-requests/12/fix-
 https://bitbucket.org/acme/payments-api/pull-requests/12/diff#comment-1 (same one),
 https://git.corp.io/projects/OPS/repos/deploy-config/pull-requests/7/overview, also
 https://git.corp.io:8443/bitbucket/users/sam/repos/scratch/pull-requests/3.
-Not one: https://bitbucket.org/acme/payments-api/src/main/ https://github.com/a/b/pull/3
+and [GitHub](https://www.github.com/Acme/web.app/pull/45/files#diff-1), https://ghe.corp.io/platform/infra/pull/6.
+Not one: https://bitbucket.org/acme/payments-api/src/main/ https://github.com/a/b/pull/new/fix https://github.com/a/b/issues/3
+https://patch-diff.githubusercontent.com/raw/a/b/pull/3.diff
 """
 let found = PRLink.find(in: text)
 expect(found.map(\.url), ["https://bitbucket.org/acme/payments-api/pull-requests/12",
                           "https://git.corp.io/projects/OPS/repos/deploy-config/pull-requests/7",
-                          "https://git.corp.io:8443/bitbucket/users/sam/repos/scratch/pull-requests/3"], "links in text")
+                          "https://git.corp.io:8443/bitbucket/users/sam/repos/scratch/pull-requests/3",
+                          "https://github.com/Acme/web.app/pull/45", "https://ghe.corp.io/platform/infra/pull/6"], "links in text")
+expect(found.map(\.service), [.bitbucket, .bitbucket, .bitbucket, .github, .github], "which service")
+expect(found[3].key, "github.com/acme/web.app/pull/45", "one key however it is written")
 expect(found[2].project, "~sam", "personal repo")
-expect(found.map { PRLink.find(in: $0.url) == [$0] }, [true, true, true], "links survive a round trip")
+expect(found.map { PRLink.find(in: $0.url) == [$0] }, [true, true, true, true, true], "links survive a round trip")
 
 // MARK: Cloud
 let P = "/2.0/repositories/acme/api/pullrequests/"
@@ -108,7 +114,11 @@ try await set([P + "1": ["_code": 500]]); _ = try await refresher.run()
 expect(try Tests.pr("api/pull-requests/1").error, "Bitbucket answered with error 500", "error text")
 expect(try Tests.pr("api/pull-requests/1").snapshot?.title, "Fix login", "old details kept")
 try await set([P + "1": ["_code": 429, "_headers": ["Retry-After": "120"]]])
-expect(try await refresher.run().waitBeforeNext, 120, "rate limit wait")
+_ = try await refresher.run()
+expect((refresher.pausedUntil["bitbucket.org"]!.timeIntervalSinceNow / 10).rounded(), 12, "rate limit wait")
+try await set([P + "1": cloudPR()]); _ = try await refresher.run()
+expect(try Tests.pr("api/pull-requests/1").error, "Bitbucket's request limit was reached", "not asked again until then")
+refresher.pausedUntil = [:]
 try await set(["evil_auth": "none", P + "1": ["_code": 302, "_headers": ["Location": base.replacingOccurrences(of: "127.0.0.1", with: "localhost") + "/evil"]]])
 _ = try await refresher.run()
 let (dump, _) = try await URLSession.shared.data(from: URL(string: base + "/dump")!)
@@ -187,9 +197,9 @@ _ = try store.edit { $0.remove([K]) }
 _ = try store.edit { s in s.add(PRLink.find(in: "https://other.io/projects/A/repos/b/pull-requests/1"), groupID: nil) }
 _ = try await refresher.run(onlyNew: true)
 expect(try pr("other.io").error, "Add a token for other.io", "missing token")
-expect(await client.verify(host: "bitbucket.org", contextPath: "", credential: Credential(email: "me@example.com", token: "bad"))?.message, "Bitbucket rejected the token", "bad token")
+expect(await client.verify(.bitbucket, host: "bitbucket.org", contextPath: "", credential: Credential(email: "me@example.com", token: "bad"))?.message(.bitbucket), "Bitbucket rejected the token", "bad token")
 try await set(["/2.0/user": ["_code": 403]])
-expect(await client.verify(host: "bitbucket.org", contextPath: "", credential: creds["bitbucket.org"]!)?.message, nil, "narrow token is accepted")
+expect(await client.verify(.bitbucket, host: "bitbucket.org", contextPath: "", credential: creds["bitbucket.org"]!)?.message(.bitbucket), nil, "narrow token is accepted")
 
 // MARK: Undo, groups, polling pace
 var gone = Removed()
@@ -386,6 +396,117 @@ expect(AgentSetup.claudeRunner(home: person)(["mcp", "ok"]), true, "runs the rea
 // MARK: Updates
 expect(["1.6.0", "1.6.1", "1.10.0", "2.0.0", "1.5.9"].map { Release(tag: "v" + $0)!.isNewer(than: "1.6.0") }, [false, true, true, true, false], "version order")
 expect(["1.6.0", "v1.6", "v1.6.0; rm", "v1.6.0\n", "latest"].map { Release(tag: $0) == nil }, [true, true, true, true, true], "odd tags are refused")
+
+// MARK: GitHub
+try store.edit { $0 = AppState() }
+let G = "GQL acme/web/7", GK = "github.com/acme/web/pull/7"
+func run(_ name: String, _ result: String?, required: Bool = false, at: String = "2026-01-01T10:00:00Z", flow: String = "CI") -> [String: Any] {
+    ["__typename": "CheckRun", "name": name, "status": result == nil ? "IN_PROGRESS" : "COMPLETED", "conclusion": result as Any? ?? NSNull(), "startedAt": at,
+     "isRequired": required, "checkSuite": ["workflowRun": ["event": "pull_request", "workflow": ["name": flow]]]]
+}
+func said(_ name: String, _ state: String, required: Bool = false) -> [String: Any] {
+    ["__typename": "StatusContext", "context": name, "contextState": state, "createdAt": "2026-01-01T10:00:00Z", "isRequired": required]
+}
+func review(_ who: String, _ state: String) -> [String: Any] { ["state": state, "author": ["login": who.lowercased(), "name": who]] }
+/// What GitHub answers for one pull request. `pr` and `repo` replace single fields.
+func hub(_ verdict: String, _ pr: [String: Any] = [:], runs: [Any] = [], next: String? = nil, rule: [String: Any]? = nil, repo: [String: Any] = [:], errors: [[String: Any]] = []) -> [String: Any] {
+    let rollup: Any = runs.isEmpty ? NSNull() : ["contexts": ["pageInfo": ["hasNextPage": next != nil, "endCursor": next as Any? ?? NSNull()], "nodes": runs] as [String: Any]]
+    let base: [String: Any] = ["id": "PR_7", "title": "Add search", "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": verdict, "reviewDecision": NSNull(),
+        "isInMergeQueue": false, "isMergeQueueEnabled": false, "headRefName": "search", "baseRefName": "main", "headRefOid": "aaa", "author": ["login": "dana", "name": NSNull()],
+        "latestOpinionatedReviews": ["nodes": []], "reviewThreads": ["nodes": []], "baseRef": ["refUpdateRule": rule as Any? ?? NSNull()], "statusCheckRollup": rollup]
+    let whole: [String: Any] = ["nameWithOwner": "acme/web", "viewerPermission": "WRITE", "viewerDefaultMergeMethod": "SQUASH", "mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": false]
+    var out: [String: Any] = ["data": ["repository": whole.merging(repo) { $1 }.merging(["pullRequest": base.merging(pr) { $1 }]) { $1 }]]
+    if !errors.isEmpty { out["errors"] = errors }
+    return out
+}
+func look(_ answer: Any) async throws -> (Snapshot, [ChangeEvent]) {
+    try await set([G: answer])
+    let out = try await refresher.run()
+    expect(try Tests.pr("web/pull/7").error, nil, "no error")
+    return (try Tests.pr("web/pull/7").snapshot!, out.events)
+}
+_ = try store.edit { s in s.add(PRLink.find(in: "https://github.com/acme/web/pull/7"), groupID: nil) }
+let unresolved = ["reviewThreads": ["nodes": [["isResolved": false], ["isResolved": true], ["isResolved": false]]]]
+
+(s, e) = try await look(hub("BLOCKED", ["reviewDecision": "REVIEW_REQUIRED", "latestOpinionatedReviews": ["nodes": [review("Lee", "APPROVED")]]],
+                            runs: [run("test", nil, required: true), run("lint", "SUCCESS")], rule: ["requiredApprovingReviewCount": 2]))
+expect(s.status, .blocked, "GitHub review needed"); expect(s.summary, "Needs 1 more approval", "how many"); expect(s.title, "Add search", "title"); expect(s.author, "dana", "login without a name")
+expect(s.checks.map(\.label), ["Conflicts", "Approvals", "Required checks", "Other checks"], "GitHub check list"); expect(s.checks[2].detail, "test is running", "running check by name"); expect(e, [], "first look is quiet")
+(s, e) = try await look(hub("BLOCKED", runs: [run("test", nil, required: true)])); expect(s.status, .running, "only waiting for a check"); expect(e, [], "quiet while running")
+(s, e) = try await look(hub("BLOCKED", runs: [run("test", "SUCCESS")], rule: ["requiredStatusCheckContexts": ["test", "deploy"]])); expect(s.summary, "Waiting for deploy", "a required check that hasn't reported")
+(s, e) = try await look(hub("CLEAN", ["reviewDecision": "APPROVED", "latestOpinionatedReviews": ["nodes": [review("Lee", "APPROVED")]]], runs: [run("test", "SUCCESS", required: true), run("docs", "SKIPPED"), said("cov", "SUCCESS")]))
+expect(s.status, .ready, "GitHub ready"); expect(s.summary, "Ready to merge", "ready text"); expect(e.map(\.title), ["Ready to merge"], "ready event"); expect(e.first?.subtitle, "web #7", "names the repo")
+expect(s.builds, Builds(passed: 2, failed: 0, running: 0), "skipped checks don't count"); expect(s.head, "aaa", "head"); expect(s.mergeMethod, "squash", "merge method")
+(s, e) = try await look(hub("BLOCKED", runs: [run("test", "FAILURE", required: true), run("lint", "SUCCESS")])); expect(s.summary, "test failed", "failing check by name"); expect(e.map(\.title), ["Checks failed"], "failed event")
+(s, e) = try await look(hub("CLEAN", runs: [run("test", "SUCCESS", at: "2026-01-02T10:00:00Z"), run("test", "CANCELLED"), run("test", "SUCCESS", flow: "Nightly")])); expect(s.builds, Builds(passed: 2, failed: 0, running: 0), "only the newest run of each check")
+(s, e) = try await look(hub("UNSTABLE", runs: [run("lint", "FAILURE")])); expect(s.status, .ready, "optional checks don't block"); expect(s.summary, "Ready to merge · lint failed", "but are mentioned")
+(s, e) = try await look(hub("UNSTABLE", runs: [run("lint", nil), run("e2e", nil)])); expect(s.summary, "Ready to merge · 2 checks running", "optional checks running")
+(s, e) = try await look(hub("HAS_HOOKS")); expect(s.status, .ready, "ready with server hooks")
+(s, e) = try await look(hub("BLOCKED", ["reviewDecision": "CHANGES_REQUESTED", "latestOpinionatedReviews": ["nodes": [review("Noa", "CHANGES_REQUESTED")]]])); expect(s.summary, "Changes requested by Noa", "changes requested")
+(s, e) = try await look(hub("BLOCKED", unresolved)); expect(s.summary, "2 unresolved conversations", "conversations explain it")
+(s, e) = try await look(hub("CLEAN", unresolved)); expect(s.summary, "Ready to merge · 2 unresolved conversations", "or are only mentioned")
+(s, e) = try await look(hub("BLOCKED")); expect(s.summary, "Blocked by the repository's rules", "no reason given")
+(s, e) = try await look(hub("BEHIND")); expect(s.summary, "Behind main", "out of date"); expect(s.status, .blocked, "and blocked")
+(s, e) = try await look(hub("DIRTY", ["mergeable": "CONFLICTING"])); expect(s.status, .conflict, "GitHub conflict"); expect(s.summary, "Conflicts with main", "conflict text"); expect(e.map(\.title), ["Merge conflict"], "conflict event")
+(s, e) = try await look(hub("BLOCKED", ["isDraft": true, "reviewDecision": "REVIEW_REQUIRED"])); expect(s.status, .draft, "GitHub draft")
+(s, e) = try await look(hub("CLEAN", ["isInMergeQueue": true, "isMergeQueueEnabled": true])); expect(s.summary, "In the merge queue", "GitHub queue"); expect(s.mergeMethod, "queue", "queue method")
+(s, e) = try await look(hub("CLEAN", repo: ["viewerPermission": "READ"])); expect(s.summary, "Ready to merge by someone with access", "no write access")
+(s, e) = try await look([hub("UNKNOWN", ["mergeable": "UNKNOWN"]), hub("CLEAN")]); expect(s.status, .ready, "asks again when GitHub is still working it out")
+(s, e) = try await look(hub("UNKNOWN", ["mergeable": "UNKNOWN"])); expect(s.status, .unknown, "still unknown"); expect(e, [], "unknown is quiet")
+// A token that can't read checks: GitHub leaves them out and says so.
+let hiddenRuns: [String: Any] = ["type": "FORBIDDEN", "message": "Resource not accessible by personal access token", "path": ["repository", "pullRequest", "statusCheckRollup", "contexts", "nodes", 0]]
+(s, e) = try await look(hub("BLOCKED", runs: [NSNull(), said("cov", "SUCCESS")], errors: [hiddenRuns])); expect(s.summary, "Blocked by a rule or a check this token can't read", "hidden checks"); expect(s.checks.contains { $0.detail == "This token can't read all check results" }, true, "says so")
+(s, e) = try await look(hub("CLEAN", errors: [hiddenRuns])); expect(s.summary, "Ready to merge", "hidden checks don't matter when it is ready")
+try await set([G + " c1": hub("CLEAN", runs: [run("last", "FAILURE", required: true)])])
+(s, e) = try await look(hub("BLOCKED", runs: [run("first", "SUCCESS")], next: "c1")); expect(s.summary, "last failed", "more than one page of checks")
+expect(["merge": ("MERGE", false), "squash": ("REBASE", true)].map { want, given in
+    StatusMapper.githubMergeMethod(JSONValue(["viewerDefaultMergeMethod": given.0, "mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": false,
+        "pullRequest": ["baseRef": ["refUpdateRule": ["requiresLinearHistory": given.1]]]])) == want }, [true, true], "only allowed methods")
+// Closed, and opened again
+(s, e) = try await look(hub("BLOCKED", ["state": "CLOSED"])); expect(s.summary, "Closed", "closed"); expect(e.map(\.title), ["Closed"], "closed event")
+(s, e) = try await look(hub("CLEAN")); expect(e.map(\.title), ["Ready to merge"], "opened again")
+
+// Problems
+func trouble(_ answer: [String: Any]) async throws -> String? { try await set([G: answer]); _ = try await refresher.run(); return try Tests.pr("web/pull/7").error }
+let none: [String: Any] = ["repository": NSNull()]
+expect(try await trouble(["data": none, "errors": [["type": "NOT_FOUND", "message": "x"]]]), "Not found, or the token can't see it", "GitHub not found")
+expect(try await trouble(["data": none, "errors": [["type": "FORBIDDEN", "message": "Resource protected by organization SAML enforcement.", "extensions": ["saml_failure": true]]]]), "Authorize the token for this organization in GitHub's token settings (Configure SSO)", "single sign-on")
+expect(try await trouble(["_code": 401]), "GitHub rejected the token", "GitHub bad token"); expect(try await trouble(["_code": 502]), "GitHub answered with error 502", "GitHub down")
+expect(try await trouble(["_code": 403]), "The token has no access to this pull request", "GitHub refusal")
+try await set([G: ["_code": 403, "_headers": ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(Int(Date().timeIntervalSince1970) + 900)]]]); _ = try await refresher.run()
+expect((refresher.pausedUntil["github.com"]!.timeIntervalSinceNow / 100).rounded(), 9, "waits until GitHub's limit starts again")
+_ = try store.edit { s in s.add(PRLink.find(in: "https://bitbucket.org/acme/api/pull-requests/1"), groupID: nil) }
+try await set([P + "1": cloudPR(), P + "1/mergeability/checks": ["values": [clean]]]); _ = try await refresher.run()
+expect(try Tests.pr("api/pull-requests/1").snapshot?.status, .ready, "Bitbucket carries on meanwhile"); expect(try Tests.pr("web/pull/7").error, "GitHub's request limit was reached", "and GitHub waits")
+refresher.pausedUntil = [:]
+var hundred = AppState(); _ = hundred.add((1...100).flatMap { PRLink.find(in: "https://github.com/a/b/pull/\($0)") }, groupID: nil)
+expect(Refresher.interval(for: hundred), 360, "long GitHub lists are checked less often")
+expect(await client.verify(.github, host: "github.com", contextPath: "", credential: Credential(email: "", token: "bad"))?.message(.github), "GitHub rejected the token", "GitHub bad token")
+let me: [String: Any] = ["data": ["viewer": ["login": "sam"]]]
+var verdicts: [String?] = []
+for scopes in ["repo, read:org", "gist", "", nil] {
+    try await set(["GQL viewer": me.merging(scopes.map { ["_headers": ["X-OAuth-Scopes": $0]] } ?? [:]) { $1 }])
+    verdicts.append(await client.verify(.github, host: "github.com", contextPath: "", credential: creds["github.com"]!)?.message(.github))
+}
+expect(verdicts, [nil, "This token is missing the repo scope", "This token is missing the repo scope", nil], "scopes")
+
+// Merging on GitHub
+let PUT = "POST /repos/acme/web/pulls/7/merge", sentBefore = try await merges().count
+func tryMerge(_ head: String = "aaa") async throws -> Refresher.MergeOutcome { try await refresher.merge(key: GK, head: head, target: "main") }
+try await set([G: hub("CLEAN", ["headRefOid": "bbb"])]); _ = try await refresher.run()
+expect(try await tryMerge(), .stopped("Not merged, it was updated since you last looked. Review it, then merge again"), "GitHub: new commits stop a merge")
+try await set([G: hub("BLOCKED", ["reviewDecision": "REVIEW_REQUIRED"])]); expect(try await tryMerge(), .stopped("Not merged, it changed: Needs an approval"), "GitHub: blocked stops a merge")
+expect(try await merges().count, sentBefore, "GitHub: nothing was sent when stopped")
+try await set([G: hub("CLEAN"), PUT: ["_code": 405, "_body": ["message": "Squash merges are not allowed on this repository."]]]); expect(try await tryMerge(), .stopped("GitHub didn't merge it: Squash merges are not allowed on this repository."), "GitHub: refusal reason")
+try await set([PUT: ["_code": 403, "_body": ["message": "Resource not accessible by personal access token"]]]); expect(try await tryMerge(), .needsScope("This token can't merge. It needs the repo scope"), "GitHub: missing scope")
+try await set([PUT: ["_code": 502]]); expect(try await tryMerge(), .stopped("GitHub didn't confirm the merge. Check the pull request before trying again"), "GitHub: timeout is not called a failure")
+try await set([PUT: ["_code": 200, "_body": ["merged": true], "_then": [G: hub("UNKNOWN", ["state": "MERGED"])]]]); expect(try await tryMerge(), .merged, "GitHub: merged")
+let put = try await merges(); expect(put.count, sentBefore + 4, "GitHub: one request per attempt")
+let putBody = JSONValue(data: Data((put.last!.array[1].string ?? "").utf8)); expect([putBody["sha"].string, putBody["merge_method"].string], ["aaa", "squash"], "GitHub: only the confirmed commit, with the shown method")
+try store.edit { $0.prs[0].snapshot = nil; $0.prs[0].baseline = nil }
+try await set([G: hub("CLEAN", ["isMergeQueueEnabled": true]), "GQL enqueue": ["data": ["enqueuePullRequest": ["mergeQueueEntry": ["position": 1]]], "_then": 0]])
+expect(try await tryMerge(), .accepted, "GitHub: joins the merge queue"); expect(try await merges().last!.array[0].string, "GQL enqueue", "through the queue, not a direct merge")
+try await set(["GQL enqueue": ["data": NSNull(), "errors": [["type": "UNPROCESSABLE", "message": "Pull request is already in the queue"]]]]); expect(try await tryMerge(), .stopped("GitHub didn't merge it: Pull request is already in the queue"), "GitHub: queue refusal")
 
 // MARK: Two writers at once
 try store.edit { $0 = AppState() }

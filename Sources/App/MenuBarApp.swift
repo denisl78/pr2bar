@@ -43,7 +43,7 @@ enum MenuBarApp {
 
 /// What the popover page needs to draw itself.
 private struct PageModel: Encodable {
-    struct Connection: Encodable { var host: String; var cloud: Bool; var connected: Bool; var needed: Bool; var email: String? }
+    struct Connection: Encodable { var host: String; var service: String; var cloud: Bool; var connected: Bool; var needed: Bool; var email: String? }
     var groups: [Group]
     var prs: [TrackedPR]
     var settings: Settings
@@ -67,7 +67,7 @@ private struct PageModel: Encodable {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private let store: Store
     private let credentials = Credentials()
-    private let client: BitbucketClient
+    private let client: PRClient
     private let refresher: Refresher
     private let notifier = Notifier()
 
@@ -80,7 +80,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     private var refreshing = false
     private var refreshAgain = false
     private var nextRefresh = Date.distantPast
-    private var pausedUntil = Date.distantPast      // after Bitbucket's request limit
     private var handledRequest: Date?
     private var undo = Removed()
     private var notificationsBlocked = false
@@ -103,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     init(store: Store) {
         self.store = store
         let credentials = self.credentials
-        client = BitbucketClient { credentials.credential(for: $0) }
+        client = PRClient { credentials.credential(for: $0) }
         refresher = Refresher(store: store, client: client)
         super.init()
     }
@@ -266,10 +265,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     private func push() {
         let s = state()
         let used = Set(s.prs.map(\.host))
-        let servers = used.union(credentials.hosts).subtracting(["bitbucket.org"]).sorted()
-        let connections = (["bitbucket.org"] + servers).map { host -> PageModel.Connection in
+        let main = ["bitbucket.org", "github.com"]
+        let servers = used.union(credentials.hosts).subtracting(main).sorted()
+        let connections = (main + servers).map { host -> PageModel.Connection in
             let saved = credentials.credential(for: host)
-            return .init(host: host, cloud: host == "bitbucket.org", connected: saved != nil, needed: used.contains(host), email: saved?.email)
+            return .init(host: host, service: service(of: host, in: s).rawValue, cloud: main.contains(host), connected: saved != nil, needed: used.contains(host), email: saved?.email)
         }
         run("app.update(" + json(PageModel(groups: s.groups, prs: s.prs, settings: s.settings, lastRefresh: s.lastRefresh,
                                            refreshing: refreshing, connections: connections,
@@ -278,6 +278,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
                                            agents: agents, busyAgents: Array(busyAgents), restartAgents: Array(restartAgents),
                                            update: release.map { .init(version: $0.version, installable: builtHere, installing: updater != nil, problem: updateProblem) },
                                            checkForUpdates: checkForUpdates)) + ")")
+    }
+
+    private func service(of host: String, in s: AppState) -> Service {
+        if host == "bitbucket.org" { return .bitbucket }
+        if host == "github.com" || host.hasSuffix(".ghe.com") { return .github }
+        return s.prs.first { $0.host == host }?.service ?? (credentials.githubHosts.contains(host) ? .github : .bitbucket)
     }
 
     // MARK: List
@@ -326,16 +332,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         if let asked = s.refreshRequestedAt, asked > (handledRequest ?? .distantPast) {
             handledRequest = asked
             refresh()
-        } else if s.prs.contains(where: { $0.snapshot == nil && $0.error == nil }), Date() >= pausedUntil {
+        } else if s.prs.contains(where: { $0.snapshot == nil && $0.error == nil }) {
             refresh(onlyNew: true)
         }
     }
 
-    // MARK: Checking Bitbucket
+    // MARK: Checking
 
     @objc private func tick() {
         if checkForUpdates, Date() >= nextUpdateCheck { lookForUpdate() }
-        if Date() >= nextRefresh, Date() >= pausedUntil { refresh() } else if popover.isShown { push() }
+        if Date() >= nextRefresh { refresh() } else if popover.isShown { push() }
     }
     @objc private func didWake() { nextRefresh = Date().addingTimeInterval(5) }
     @objc private func checkNow() { refresh() }
@@ -351,7 +357,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
             let outcome = try? await refresher.run(onlyNew: onlyNew)
             refreshing = false
             let s = state()
-            if let wait = outcome?.waitBeforeNext { pausedUntil = Date().addingTimeInterval(wait) }
             if !onlyNew { nextRefresh = Date().addingTimeInterval(Refresher.interval(for: s)) }
             if s.settings.notifications, let events = outcome?.events, !events.isEmpty { notifier.show(events) }
             if refreshAgain { refreshAgain = false; refresh() } else { listChanged() }
@@ -381,6 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
 
         case "add":
             let links = PRLink.find(in: body["text"] as? String ?? "")
+            guard !links.isEmpty else { return toast("No supported pull request links found.") }
             guard let result = edit({ s in
                 if let groupID, let i = s.groups.firstIndex(where: { $0.id == groupID }) { s.groups[i].collapsed = false }
                 return s.add(links, groupID: groupID)
@@ -482,7 +488,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         case "openNotificationSettings":
             openLink("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
         case "openTokenPage":
-            openLink("https://id.atlassian.com/manage-profile/security/api-tokens")
+            let host = body["host"] as? String ?? ""
+            if service(of: host, in: state()) == .github {
+                // On ghe.com and Enterprise Server the page has the same address on the company's own host.
+                openLink("https://\(host)/settings/tokens/new?scopes=repo&description=pr2bar")
+            } else {
+                openLink("https://id.atlassian.com/manage-profile/security/api-tokens")
+            }
         case "copyMCP":
             copyMCP(asCommand: body["kind"] as? String == "command")
 
@@ -643,7 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
             switch outcome {
             case .merged: toast("Merged into \(target)")
             case .accepted:
-                toast("Bitbucket accepted the merge")
+                toast("\(state().prs.first { $0.key == key }?.service.name ?? "The server") accepted the merge")
                 nextRefresh = Date().addingTimeInterval(10)
             case .stopped(let reason): problem = reason
             case .needsScope(let reason): problem = reason; needsScope = true
@@ -685,11 +697,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         guard !host.isEmpty, !token.isEmpty else { return }
         let credential = Credential(email: email, token: token)
         let link = state().prs.first { $0.host == host }.flatMap { PRLink.find(in: $0.url).first }
+        let service = self.service(of: host, in: state())
         Task { @MainActor in
-            var problem = await client.verify(host: host, contextPath: link?.contextPath ?? "", credential: credential)?.message
+            var problem = await client.verify(service, host: host, contextPath: link?.contextPath ?? "", credential: credential)?.message(service)
             if problem == nil, !credentials.save(credential, for: host) { problem = "The Keychain refused to save the token" }
             run("app.credentialResult(\(json(host)), \(json(problem)))")
             if problem == nil {
+                if service == .github { credentials.githubHosts.insert(host) }
                 edit { s in for i in s.prs.indices where s.prs[i].host == host { s.prs[i].error = nil } }
                 refresh()
             }

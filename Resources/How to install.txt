@@ -1,5 +1,5 @@
 pr2bar follows your pull requests from the Mac menu bar.
-It works with Bitbucket for now.
+It works with Bitbucket and GitHub.
 It needs macOS 13 or later.
 
 INSTALL
@@ -12,7 +12,7 @@ INSTALL
 4. The pull request icon appears in the menu bar at the top of the screen.
 
 CONNECT BITBUCKET
-1. Click the menu bar icon, then the sliders icon for Settings.
+1. Click the menu bar icon, then the sliders icon for Settings. Click Connect next to Bitbucket.
 2. Click Create a token. Create an API token with scopes, choose Bitbucket, and tick:
      read:pullrequest:bitbucket
      read:repository:bitbucket
@@ -20,7 +20,13 @@ CONNECT BITBUCKET
 3. Enter your Atlassian email and the token.
 4. Copy a pull request link and press Command-V in the app.
 
-Using your own Bitbucket server? Paste a pull request link from it first.
+CONNECT GITHUB
+1. In Settings, click Connect next to GitHub, then Create a token.
+2. On GitHub's page the repo scope is already ticked. Click Generate token and copy it.
+   If your organization uses single sign-on, click Configure SSO next to the token.
+3. Paste the token in the app.
+
+Using your company's own Bitbucket or GitHub server? Paste a pull request link from it first.
 Settings then shows a token field for that server.
 
 Each person uses their own token. It stays in your Mac's Keychain.

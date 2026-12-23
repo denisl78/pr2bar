@@ -1,4 +1,4 @@
-"""A pretend Bitbucket (Cloud and Data Center) for the tests. POST /set changes what it answers."""
+"""A pretend Bitbucket (Cloud and Data Center) and GitHub for the tests. POST /set changes what it answers."""
 import json, sys, base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 CLOUD = "Basic " + base64.b64encode(b"me@example.com:good").decode()
@@ -10,11 +10,22 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         for k, v in headers.items(): self.send_header(k, v)
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_PUT(self): self.do_POST()
+    def graphql(self, asked):
+        """GitHub answers every query at one address, so routes are named after what was asked. A list is answered one by one."""
+        q, v = asked["query"], asked.get("variables", {})
+        key = "GQL viewer" if "viewer {" in q else "GQL enqueue" if "enqueuePullRequest" in q else "GQL %s/%s/%s%s" % (v["owner"], v["name"], v["number"], " " + v["after"] if "after" in v else "")
+        if key == "GQL enqueue": R.setdefault("merges", []).append([key, json.dumps(v)])
+        R["asked " + key] = R.get("asked " + key, 0) + 1
+        r = R.get(key, {"data": {"repository": None}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]})
+        if isinstance(r, list): r = r.pop(0) if len(r) > 1 else r[0]
+        self.out(r.get("_code", 200), {k: x for k, x in r.items() if k[0] != "_"} or r.get("_body", {}), r.get("_headers", {}))
     def do_POST(self):
         if self.path != "/set":
             n = int(self.headers.get("Content-Length") or 0)
-            want = "Bearer dc" if self.path.startswith("/rest/") else CLOUD
+            want = "Bearer dc" if self.path.startswith("/rest/") else "Bearer gh" if self.path == "/graphql" or self.path.startswith("/repos/") else CLOUD
             if self.headers.get("Authorization") != want: return self.out(401, {})
+            if self.path == "/graphql": return self.graphql(json.loads(self.rfile.read(n)))
             R.setdefault("merges", []).append([self.path, self.rfile.read(n).decode()])
             r = R.get("POST " + self.path.split("?")[0], {"_code": 404})
             R.update(r.get("_then", {}))

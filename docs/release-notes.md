@@ -4,4 +4,4 @@ The app isn't notarized by Apple yet, so macOS blocks it the first time. Try to 
 System Settings, Privacy & Security, and click **Open Anyway**. If you'd rather not, build it yourself from
 the source with `bash install.sh`.
 
-Only Bitbucket (Cloud and Data Center) is supported for now. GitHub support is planned.
+Works with Bitbucket (Cloud and Data Center) and GitHub (github.com and Enterprise).

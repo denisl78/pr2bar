@@ -1,6 +1,6 @@
 import Foundation
 
-/// Turns Bitbucket's answers into one status, one short sentence and a list of checks.
+/// Turns a service's answers into one status, one short sentence and a list of checks.
 enum StatusMapper {
 
     // MARK: Bitbucket Cloud
@@ -165,6 +165,138 @@ enum StatusMapper {
                         head: pr["fromRef"]["latestCommit"].string)
     }
 
+    // MARK: GitHub
+
+    private struct Run { var name: String, state: CheckState, required: Bool }
+
+    /// `checks` are the check runs and commit statuses of the newest commit.
+    static func github(repo: JSONValue, checks nodes: [JSONValue], checksHidden: Bool) -> Snapshot {
+        let pr = repo["pullRequest"], rule = pr["baseRef"]["refUpdateRule"]
+        let target = pr["baseRefName"].string ?? "?"
+        func person(_ v: JSONValue) -> String { v["name"].string.flatMap { $0.isEmpty ? nil : $0 } ?? v["login"].string ?? "Someone" }
+        let reviews = pr["latestOpinionatedReviews"]["nodes"].array
+        let approved = reviews.filter { $0["state"].string == "APPROVED" }.map { person($0["author"]) }
+        let changes = reviews.filter { $0["state"].string == "CHANGES_REQUESTED" }.map { person($0["author"]) }
+        let context = Context(target: target, builds: Builds(), tasks: 0, approved: approved, changes: changes)
+
+        // GitHub's verdict decides; everything below explains it.
+        let verdict = pr["mergeStateStatus"].string ?? "UNKNOWN", draft = pr["isDraft"].bool ?? false
+        let blocked = verdict == "BLOCKED" || verdict == "BEHIND" || draft
+        let conflict = verdict == "DIRTY" || pr["mergeable"].string == "CONFLICTING"
+        let gitUnknown = !conflict && pr["mergeable"].string != "MERGEABLE"
+        let queued = pr["isInMergeQueue"].bool ?? false
+        let hidden = checksHidden || nodes.contains { !$0.exists }
+        var checks = [Check(label: "Conflicts", state: conflict ? .fail : gitUnknown ? .unknown : .pass,
+                            detail: conflict ? "Conflicts with \(target)" : gitUnknown ? "GitHub is still checking for conflicts" : nil, blocking: conflict)]
+
+        switch pr["reviewDecision"].string {
+        case "APPROVED":
+            checks.append(Check(label: "Approvals", state: .pass, detail: approved.isEmpty ? nil : "Approved by \(names(approved))", blocking: false))
+        case "REVIEW_REQUIRED":
+            let more = (rule["requiredApprovingReviewCount"].int ?? 0) - approved.count
+            checks.append(Check(label: "Approvals", state: .fail, detail: more > 0 ? "Needs \(more) more approval\(more == 1 ? "" : "s")"
+                : rule["requiresCodeOwnerReviews"].bool == true ? "Needs a code owner's approval" : "Needs an approval", blocking: blocked))
+        case "CHANGES_REQUESTED":
+            checks.append(Check(label: "Change requests", state: .fail, detail: context.changesText ?? "Changes requested", blocking: blocked))
+        default: break
+        }
+
+        let runs = latest(nodes), required = runs.filter(\.required), others = runs.filter { !$0.required }
+        let missing = blocked && !hidden ? (rule["requiredStatusCheckContexts"].array.compactMap(\.string)).filter { name in !runs.contains { $0.name == name } } : []
+        if !required.isEmpty || !missing.isEmpty {
+            var check = summary(required, label: "Required checks")
+            if check.state != .fail, !missing.isEmpty {
+                check.state = .pending
+                check.detail = missing.count == 1 ? "Waiting for \(missing[0])" : "Waiting for \(missing.count) checks"
+            }
+            check.blocking = blocked && check.state != .pass
+            checks.append(check)
+        }
+        if !others.isEmpty { checks.append(summary(others, label: required.isEmpty && missing.isEmpty ? "Checks" : "Other checks")) }
+        if hidden {
+            checks.append(Check(label: "Checks", state: .unknown, detail: "This token can't read all check results", blocking: false))
+        } else if verdict == "UNSTABLE", !runs.contains(where: { $0.state == .fail || $0.state == .pending }) {
+            checks.append(Check(label: "Checks", state: .pending, detail: "Some checks haven't passed", blocking: false))
+        }
+        if verdict == "BEHIND" { checks.append(Check(label: "Up to date", state: .fail, detail: "Behind \(target)", blocking: true)) }
+        checks += context.extraChecks(existing: checks)
+
+        let unresolved = pr["reviewThreads"]["nodes"].array.filter { $0["isResolved"].bool == false }.count
+        if unresolved > 0 {
+            let explains = rule["requiresConversationResolution"].bool == true || (verdict == "BLOCKED" && !checks.contains(where: \.blocking))
+            checks.append(Check(label: "Conversations", state: .fail, detail: plural(unresolved, "unresolved conversation"), blocking: blocked && explains))
+        }
+        if queued { checks.append(Check(label: "Merge queue", state: .pending, detail: "Waiting in the merge queue", blocking: true)) }
+        if verdict == "BLOCKED", !draft, !checks.contains(where: \.blocking) {
+            checks.append(Check(label: "Repository rules", state: .fail,
+                                detail: hidden ? "Blocked by a rule or a check this token can't read" : "Blocked by the repository's rules", blocking: true))
+        }
+        let noPermission = ["READ", "TRIAGE", "MODERATE"].contains(repo["viewerPermission"].string ?? "")
+        if noPermission {
+            checks.append(Check(label: "Your merge permission", state: .fail, detail: "Someone with write access has to merge it", blocking: false))
+        }
+
+        let status: Status, text: String
+        switch pr["state"].string ?? "" {
+        case "MERGED": (status, text) = (.merged, "Merged into \(target)")
+        case "CLOSED": (status, text) = (.declined, "Closed")
+        default:
+            (status, text) = open(checks: checks, draft: draft, conflict: conflict, queued: queued, known: !gitUnknown && verdict != "UNKNOWN",
+                                  noPermission: noPermission, context: context)
+        }
+        let builds = Builds(passed: runs.filter { $0.state == .pass }.count, failed: runs.filter { $0.state == .fail }.count,
+                            running: runs.filter { $0.state == .pending }.count)
+        return Snapshot(title: pr["title"].string ?? "Untitled", author: person(pr["author"]),
+                        sourceBranch: pr["headRefName"].string ?? "?", targetBranch: target,
+                        status: status, summary: text, checks: status.isFinal ? [] : checks, builds: builds,
+                        approvedBy: approved, changesRequestedBy: changes, fetchedAt: Date(),
+                        head: pr["headRefOid"].string, mergeMethod: githubMergeMethod(repo))
+    }
+
+    /// What GitHub's own button would do for this person: their last or the default method, if it's allowed here.
+    static func githubMergeMethod(_ repo: JSONValue) -> String? {
+        if repo["pullRequest"]["isMergeQueueEnabled"].bool == true { return "queue" }
+        let linear = repo["pullRequest"]["baseRef"]["refUpdateRule"]["requiresLinearHistory"].bool == true
+        let allowed = ["merge": repo["mergeCommitAllowed"].bool == true && !linear, "squash": repo["squashMergeAllowed"].bool == true,
+                       "rebase": repo["rebaseMergeAllowed"].bool == true]
+        let usual = repo["viewerDefaultMergeMethod"].string?.lowercased() ?? "merge"
+        return [usual, "merge", "squash", "rebase"].first { allowed[$0] == true }
+    }
+
+    /// One entry per check. A check that ran again counts only once, with its newest result.
+    private static func latest(_ nodes: [JSONValue]) -> [Run] {
+        var order: [String] = [], newest: [String: (at: String, run: Run)] = [:]
+        for n in nodes where n.exists {
+            let isRun = n["__typename"].string == "CheckRun"
+            let name = (isRun ? n["name"] : n["context"]).string ?? "Check"
+            let flow = n["checkSuite"]["workflowRun"]
+            let key = [isRun ? "run" : "status", name, flow["workflow"]["name"].string ?? "", flow["event"].string ?? ""].joined(separator: "\n")
+            let state: CheckState
+            if isRun, n["status"].string != "COMPLETED" { state = .pending }
+            else {
+                switch (isRun ? n["conclusion"] : n["contextState"]).string ?? "" {
+                case "SUCCESS", "NEUTRAL": state = .pass
+                case "SKIPPED": state = .skipped
+                case "PENDING", "EXPECTED", "STALE", "": state = .pending
+                default: state = .fail   // FAILURE, ERROR, TIMED_OUT, CANCELLED, ACTION_REQUIRED, STARTUP_FAILURE
+                }
+            }
+            let at = (isRun ? n["startedAt"] : n["createdAt"]).string ?? "9999"   // not started yet
+            if let known = newest[key], known.at > at { continue }
+            if newest[key] == nil { order.append(key) }
+            newest[key] = (at, Run(name: name, state: state, required: n["isRequired"].bool ?? false))
+        }
+        return order.compactMap { newest[$0]?.run }
+    }
+
+    private static func summary(_ runs: [Run], label: String) -> Check {
+        func pick(_ state: CheckState) -> [Run] { runs.filter { $0.state == state } }
+        let failed = pick(.fail), pending = pick(.pending), passed = pick(.pass)
+        if !failed.isEmpty { return Check(label: label, state: .fail, detail: failed.count == 1 ? "\(failed[0].name) failed" : "\(failed.count) checks failed", blocking: false) }
+        if !pending.isEmpty { return Check(label: label, state: .pending, detail: pending.count == 1 ? "\(pending[0].name) is running" : "\(pending.count) checks running", blocking: false) }
+        return Check(label: label, state: passed.isEmpty ? .skipped : .pass, detail: passed.isEmpty ? "Skipped" : "\(passed.count) passed", blocking: false)
+    }
+
     // MARK: Shared
 
     struct Context {
@@ -217,7 +349,8 @@ enum StatusMapper {
         }
         var summary = "Ready to merge"
         if noPermission { summary += " by someone with access" }
-        if let warning = checks.first(where: { !$0.blocking && $0.state == .fail && $0.label != "Your merge permission" }) {
+        let open = checks.filter { !$0.blocking && $0.label != "Your merge permission" }
+        if let warning = open.first(where: { $0.state == .fail }) ?? open.first(where: { $0.state == .pending }) {
             summary += " · " + (warning.detail ?? warning.label)
         }
         return (.ready, summary)

@@ -2,38 +2,47 @@ import Foundation
 
 /// Checks pull requests and records what changed.
 final class Refresher {
-    struct Outcome { var events: [ChangeEvent] = []; var waitBeforeNext: TimeInterval? }
+    struct Outcome { var events: [ChangeEvent] = [] }
 
     private let store: Store
-    private let client: BitbucketClient
+    private let client: PRClient
+    /// Hosts whose request limit was reached, and when to ask them again. Others carry on.
+    var pausedUntil: [String: Date] = [:]
 
-    init(store: Store, client: BitbucketClient) { self.store = store; self.client = client }
+    init(store: Store, client: PRClient) { self.store = store; self.client = client }
 
-    /// Bitbucket Cloud allows roughly 1,000 requests an hour and a check costs three per open
-    /// pull request, so long lists are checked a little less often. This stays under 600 an hour.
+    /// Bitbucket Cloud allows roughly 1,000 requests an hour and a check costs three per open pull request.
+    /// GitHub allows 5,000 and a check costs one or two. Long lists are checked a little less often, which
+    /// stays under 600 an hour for Bitbucket and 2,000 for GitHub.
     static func interval(for state: AppState) -> TimeInterval {
-        let open = state.prs.filter { $0.snapshot?.status.isFinal != true }.count
-        return max(TimeInterval(state.settings.intervalSeconds), Double(open * 3) * 3600 / 600)
+        let open = state.prs.filter { !$0.isSettled }
+        let github = open.filter { $0.service == .github }.count
+        return max(TimeInterval(state.settings.intervalSeconds), Double((open.count - github) * 3) * 3600 / 600, Double(github * 2) * 3600 / 2000)
     }
 
     /// `onlyNew` checks just the pull requests that have never been checked.
     func run(onlyNew: Bool = false) async throws -> Outcome {
         let targets = try store.read().prs.filter {
-            onlyNew ? ($0.snapshot == nil && $0.error == nil) : $0.snapshot?.status.isFinal != true
+            onlyNew ? ($0.snapshot == nil && $0.error == nil) : !$0.isSettled
         }
+        let hosts = Dictionary(targets.map { ($0.key, $0.host) }, uniquingKeysWith: { a, _ in a })
         let started = Date()
         var outcome = Outcome()
-        var results: [String: Result<Snapshot, BitbucketError>] = [:]
+        var results: [String: Result<Snapshot, ServiceError>] = [:]
 
-        await withTaskGroup(of: (String, Result<Snapshot, BitbucketError>).self) { tasks in
+        await withTaskGroup(of: (String, Result<Snapshot, ServiceError>).self) { tasks in
             var waiting = targets.makeIterator()
             func startNext() {
                 while let pr = waiting.next() {
                     guard let link = PRLink.find(in: pr.url).first else { results[pr.key] = .failure(.badAnswer); continue }
+                    if let until = pausedUntil[link.host], until > Date() {
+                        results[pr.key] = .failure(.rateLimited(until.timeIntervalSinceNow))
+                        continue
+                    }
                     let client = self.client
                     tasks.addTask {
                         do { return (pr.key, .success(try await client.snapshot(for: link))) }
-                        catch let e as BitbucketError { return (pr.key, .failure(e)) }
+                        catch let e as ServiceError { return (pr.key, .failure(e)) }
                         catch { return (pr.key, .failure(.offline)) }
                     }
                     return
@@ -43,9 +52,9 @@ final class Refresher {
             for await (key, result) in tasks {
                 results[key] = result
                 if case .failure(.rateLimited(let wait)) = result {
-                    outcome.waitBeforeNext = max(outcome.waitBeforeNext ?? 0, wait)
+                    if let host = hosts[key] { pausedUntil[host] = max(pausedUntil[host] ?? .distantPast, Date().addingTimeInterval(wait)) }
                 }
-                if outcome.waitBeforeNext == nil { startNext() }
+                startNext()
             }
         }
 
@@ -61,7 +70,7 @@ final class Refresher {
                     state.prs[i].snapshot = snapshot
                     state.prs[i].error = nil
                 case .failure(let error):
-                    state.prs[i].error = error.message
+                    state.prs[i].error = error.message(state.prs[i].service)
                 }
             }
             // Say so once when the last pull request of a group is merged.
@@ -79,7 +88,7 @@ final class Refresher {
     enum MergeOutcome: Equatable { case merged, accepted, stopped(String), needsScope(String) }
 
     /// Merges one pull request, but only if it still is what the user confirmed:
-    /// same newest commit, same target branch, and ready. Checks Bitbucket right before merging.
+    /// same newest commit, same target branch, and ready. Checks it again right before merging.
     func merge(key: String, head: String?, target: String) async throws -> MergeOutcome {
         guard let pr = try store.read().prs.first(where: { $0.key == key }), let link = PRLink.find(in: pr.url).first else {
             return .stopped("It is no longer in the list")
@@ -92,20 +101,20 @@ final class Refresher {
             guard now.head == head, now.targetBranch == target else {
                 return .stopped("Not merged, it was updated since you last looked. Review it, then merge again")
             }
-            let answer = try await client.merge(link)
+            let answer = try await client.merge(link, head: now.head)
             if let after = try? await client.snapshot(for: link) {
                 try record(after, key: key)
                 if after.status == .merged { return .merged }
             }
             return answer == .merged ? .merged : .accepted
-        } catch BitbucketError.mergeNeedsScope {
-            return .needsScope(BitbucketError.mergeNeedsScope.message)
-        } catch let error as BitbucketError {
+        } catch ServiceError.mergeNeedsScope {
+            return .needsScope(ServiceError.mergeNeedsScope.message(link.service))
+        } catch let error as ServiceError {
             if let after = try? await client.snapshot(for: link) {
                 try record(after, key: key)
                 if after.status == .merged { return .merged }
             }
-            return .stopped(error.message)
+            return .stopped(error.message(link.service))
         }
     }
 
