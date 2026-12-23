@@ -1,12 +1,14 @@
 //! `pr2bar --mcp` is the MCP server; without arguments it is the tray app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
+pub(crate) mod app;
 mod badge;
 mod credentials;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod notify;
+#[cfg(target_os = "linux")]
+mod sni;
 #[cfg(target_os = "linux")]
 mod xtray;
 
