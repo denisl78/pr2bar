@@ -10,9 +10,9 @@ declines, and groups related ones. The app works fine without them.
 
 ## 1. Connect the MCP server
 
-In pr2bar, open Settings, click **Copy Claude Code command**, and run it in Terminal. It looks like this:
+In pr2bar, open Settings, click **Copy Claude Code command**, and run it in a terminal. It looks like this:
 
-    claude mcp add --scope user pr2bar -- "/Applications/pr2bar.app/Contents/MacOS/pr2bar" --mcp
+    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp
 
 Check it with `claude mcp list`.
 
@@ -21,13 +21,13 @@ Check it with `claude mcp list`.
 Copy this into `~/.claude/CLAUDE.md`, which Claude Code reads in every project. It works for other agents too, in their
 own instructions file.
 
-If you added them before version 1.7, replace the line that says only Bitbucket is supported.
+If you added them before version 2.0, replace the line that says which services are supported.
 
 ```markdown
 ## pr2bar
 
 I follow my pull requests in a menu bar app, through the `pr2bar` MCP server.
-It supports Bitbucket and GitHub pull requests. Skip it for other services.
+It supports Bitbucket and GitHub pull requests, and GitLab merge requests. Skip it for other services.
 Keep it up to date without asking me.
 
 **When you create a PR:** right after it is created, call `add_prs` with its full link.

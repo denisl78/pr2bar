@@ -1,0 +1,147 @@
+//! gitlab.com and self-managed GitLab.
+
+use crate::client::{Answer, Client, Credential, MergeAnswer, Result, ServiceError, header_f64, read_answer};
+use crate::discovery::{Findings, FoundPr, Search, service_date};
+use crate::json::{arr, int};
+use crate::link::PrLink;
+use crate::models::Snapshot;
+use crate::status;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// The user's own, and the ones where they are a reviewer, with how far each review is.
+const SEARCH: &str = "{ currentUser { id
+  mine: authoredMergeRequests(state: opened, first: 50) { nodes { webUrl title draft createdAt author { name } } }
+  asked: reviewRequestedMergeRequests(state: opened, draft: false, first: 50) { nodes { webUrl title draft createdAt author { name }
+    reviewers { nodes { id mergeRequestInteraction { reviewState } } } } } } }";
+
+impl Client {
+    fn gitlab_root(&self, host: &str) -> String {
+        self.base_override.clone().unwrap_or_else(|| format!("https://{host}")) + "/api"
+    }
+
+    fn gitlab_url(&self, link: &PrLink) -> String {
+        format!("{}/v4/projects/{}/merge_requests/{}", self.gitlab_root(&link.host), self.escape(&link.repo()), link.number)
+    }
+
+    pub(crate) fn gitlab_snapshot(&self, link: &PrLink) -> Result<Snapshot> {
+        let url = self.gitlab_url(link);
+        let mut mr = self.get(&url, &link.host, None)?;
+        // GitLab works out whether it can be merged only when somebody asks, so the first answer is often "unchecked".
+        if mr["state"].as_str() == Some("opened") && status::gitlab_undecided(&mr) {
+            std::thread::sleep(self.retry_delay);
+            if let Ok(second) = self.get(&url, &link.host, None) {
+                mr = second;
+            }
+        }
+        if mr["state"].as_str().is_none() {
+            return Err(ServiceError::BadAnswer);
+        }
+        if mr["state"].as_str() != Some("opened") {
+            return Ok(status::gitlab(&mr, None, None));
+        }
+        let approvals = self.optional(&format!("{url}/approvals"), &link.host)?;
+        let reviewers = self.optional(&format!("{url}/reviewers"), &link.host)?;
+        Ok(status::gitlab(&mr, approvals.as_ref(), reviewers.as_ref()))
+    }
+
+    // Finding merge requests
+
+    pub(crate) fn gitlab_discover(&self, host: &str, search: &Search) -> Result<Findings> {
+        let cred = self.credentials(host)?;
+        let request = self.authorized(self.write().post(format!("{}/graphql", self.gitlab_root(host))), &cred).json(&json!({"query": SEARCH}));
+        let Answer { code, headers, json, .. } = read_answer(request.send().map_err(|_| ServiceError::Offline)?);
+        match code {
+            200..=299 => {}
+            401 => return Err(ServiceError::BadCredential),
+            403 => return Err(ServiceError::NoAccess),
+            404 => return Err(ServiceError::NotFound),
+            429 => return Err(ServiceError::RateLimited(header_f64(&headers, "Retry-After").unwrap_or(600.0).max(60.0))),
+            _ => return Err(ServiceError::Server(code)),
+        }
+        let me = &json["data"]["currentUser"];
+        let Some(id) = me["id"].as_str() else { return Err(ServiceError::BadAnswer) };
+        let found = |mr: &Value, changes_asked: bool| {
+            FoundPr::new(
+                mr["webUrl"].as_str(),
+                host,
+                mr["title"].as_str(),
+                mr["author"]["name"].as_str(),
+                service_date(mr["createdAt"].as_str()),
+                mr["draft"].as_bool().unwrap_or(false),
+                changes_asked,
+            )
+        };
+        let mut out = Findings::default();
+        if search.mine {
+            out.mine = arr(&me["mine"]["nodes"]).iter().filter_map(|mr| found(mr, false)).collect();
+        }
+        if search.reviews {
+            out.reviews = arr(&me["asked"]["nodes"])
+                .iter()
+                .filter_map(|mr| {
+                    let mine = arr(&mr["reviewers"]["nodes"]).iter().find(|r| r["id"].as_str() == Some(id));
+                    // Somebody stays a reviewer after the review, until they are asked again.
+                    match mine.and_then(|r| r["mergeRequestInteraction"]["reviewState"].as_str()) {
+                        Some("APPROVED" | "REVIEWED") => None,
+                        state => found(mr, state == Some("REQUESTED_CHANGES")),
+                    }
+                })
+                .collect();
+        }
+        Ok(out)
+    }
+
+    // Merging
+
+    /// Merges with the settings of the merge request, such as squashing and deleting the branch.
+    pub(crate) fn gitlab_merge(&self, link: &PrLink, head: Option<&str>) -> Result<MergeAnswer> {
+        let mr = self.get(&self.gitlab_url(link), &link.host, None)?;
+        // By number: the project may have moved since the link was made, and a merge never follows a redirect.
+        let (Some(head), Some(id)) = (head, int(&mr["project_id"])) else { return Err(ServiceError::BadAnswer) };
+        let project = format!("{}/v4/projects/{id}", self.gitlab_root(&link.host));
+        // Older versions would merge right away here, past the ones that wait in the train.
+        if self.get(&project, &link.host, None)?["merge_trains_enabled"].as_bool() == Some(true) {
+            return Err(ServiceError::MergeRefused("this project uses merge trains, so add it to the train on GitLab".into()));
+        }
+        let cred = self.credentials(&link.host)?;
+        let request = self
+            .authorized(self.write().put(format!("{project}/merge_requests/{}/merge", link.number)), &cred)
+            .timeout(Duration::from_secs(90))
+            .json(&json!({"sha": head}));
+        let Ok(response) = request.send() else { return Err(ServiceError::MergeUnclear) };
+        let Answer { code, json, .. } = read_answer(response);
+        let reason = json["message"].as_str().map(|m| m.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ').to_string());
+        match code {
+            200..=299 => Ok(if json["state"].as_str() == Some("merged") { MergeAnswer::Merged } else { MergeAnswer::Accepted }),
+            403 if json["error"].as_str() == Some("insufficient_scope") => Err(ServiceError::MergeNeedsScope),
+            // The same token could read it a moment ago.
+            401 | 403 => Err(ServiceError::MergeRefused("you may not be allowed to merge into this branch".into())),
+            405 => Err(ServiceError::MergeRefused("it can't be merged right now".into())),
+            429 => Err(ServiceError::MergeRefused("too many requests, try again later".into())),
+            400..=499 => Err(ServiceError::MergeRefused(reason.unwrap_or_else(|| format!("error {code}")))),
+            _ => Err(ServiceError::MergeUnclear),
+        }
+    }
+
+    pub(crate) fn gitlab_verify(&self, host: &str, credential: &Credential) -> Result<()> {
+        let root = format!("{}/v4", self.gitlab_root(host));
+        // Any personal, group or project token can read about itself. Older servers don't have this address.
+        match self.get(&format!("{root}/personal_access_tokens/self"), host, Some(credential)) {
+            Ok(token) => {
+                // Fine-grained tokens have no such list.
+                let scopes = arr(&token["scopes"]);
+                if !scopes.is_empty() && !scopes.iter().any(|s| matches!(s.as_str(), Some("api" | "read_api"))) && token["granular_scopes"].is_null() {
+                    return Err(ServiceError::MissingScope);
+                }
+                Ok(())
+            }
+            Err(ServiceError::NotFound | ServiceError::NoAccess) => match self.get(&format!("{root}/user"), host, Some(credential)) {
+                Ok(me) if me["id"].is_null() => Err(ServiceError::BadAnswer),
+                Err(ServiceError::NoAccess) => Err(ServiceError::MissingScope),
+                other => other.map(|_| ()),
+            },
+            Err(e) => Err(e),
+        }
+    }
+}
