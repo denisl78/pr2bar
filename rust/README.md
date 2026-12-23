@@ -28,7 +28,7 @@ On Linux a click on it opens a menu: choose Open pr2bar for the list. Open at lo
 
 ## Build and test
 
-    cargo test
+    cargo test                   # the service tests need python3: they use ../Tests/mock_server.py
     cargo build --release        # target/release/pr2bar
 
 ## Use the MCP server
@@ -36,11 +36,11 @@ On Linux a click on it opens a menu: choose Open pr2bar for the list. Open at lo
     claude mcp add --scope user pr2bar -- "$PWD/target/release/pr2bar" --mcp
 
 The list is in `~/.local/share/pr2bar` on Linux, `~/Library/Application Support/pr2bar` on macOS, or `$PR2BAR_HOME`.
-Statuses are filled in by the app, so until the clients are ported they stay "not checked yet" on Linux.
+Tokens are in the system keyring (GNOME Keyring or KWallet on Linux), never in that folder.
 
 ## Still to port
 
-- Bitbucket and GitHub clients, status mapping, refresh, discovery (`client.rs` lists the Swift files)
+- Finding your own pull requests and the ones that wait for your review (`Discovery.swift`)
 - Agent setup, with each agent's config path per system (Claude desktop: `~/.config/Claude` on Linux)
 - Opening sessions in Orca (`orca-ide` on Linux) and T3 Code
-- In the app: tokens in the system keyring, notifications, merging, updates
+- Updates from the app
