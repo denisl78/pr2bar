@@ -3150,6 +3150,7 @@ dependencies = [
 name = "pr2bar"
 version = "1.8.1"
 dependencies = [
+ "dirs 6.0.0",
  "gdk",
  "gio",
  "gtk",
