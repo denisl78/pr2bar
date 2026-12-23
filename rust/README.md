@@ -84,11 +84,12 @@ file is copied to `<name>.pr2bar-backup` first, and Remove takes out only what p
 afterwards: the Claude desktop app, for one, reads its settings only when it starts.
 
 To do it yourself instead, the program is `/usr/bin/pr2bar` if you installed a package, or `~/.local/bin/pr2bar` if
-you built it. `command -v pr2bar` tells you which. The examples below use the second.
+you built it. `command -v pr2bar` tells you which. The examples below use the
+first: change the path if you built it.
 
 ### Claude Code
 
-    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp
+    claude mcp add --scope user pr2bar -- /usr/bin/pr2bar --mcp
 
 Start a new session, then check it with `claude mcp list`: pr2bar should be ✔ Connected. This also covers Claude Code
 in Orca and in the Claude desktop app's Code tab.
@@ -102,14 +103,15 @@ in it, and keep what is already there:
 {
   "mcpServers": {
     "pr2bar": {
-      "command": "/home/YOU/.local/bin/pr2bar",
+      "command": "/usr/bin/pr2bar",
       "args": ["--mcp"]
     }
   }
 }
 ```
 
-Use your own home folder: the app doesn't expand `~`. Then quit the Claude desktop app completely (from its tray
+If you built pr2bar, write your home folder out in full, as in `/home/YOU/.local/bin/pr2bar`: the app doesn't expand
+`~`. Then quit the Claude desktop app completely (from its tray
 icon, not just by closing the window) and open it again: it reads this file only when it starts.
 
 To check it, look for pr2bar among the tools in a new chat, or ask "list my pull requests in pr2bar". The first time
@@ -123,7 +125,7 @@ Gemini CLI, Windsurf and others. For Codex, add this to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.pr2bar]
-command = "/home/YOU/.local/bin/pr2bar"
+command = "/usr/bin/pr2bar"
 args = ["--mcp"]
 ```
 
@@ -155,8 +157,9 @@ change anything on Bitbucket, GitHub or GitLab.
 ## Troubleshooting
 
 - **`cargo` says the `resolver` setting `3` is not valid:** that is Ubuntu's old `cargo`. Run `. "$HOME/.cargo/env"`.
-- **An agent doesn't see pr2bar:** check the path in its settings with `ls -l ~/.local/bin/pr2bar`, and that
-  `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ~/.local/bin/pr2bar --mcp` prints the tools.
+- **An agent doesn't see pr2bar:** check the path in its settings with `ls -l /usr/bin/pr2bar`, and that
+  `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | /usr/bin/pr2bar --mcp` prints the tools. If you built it, use
+  `~/.local/bin/pr2bar` in both.
 - **"The pr2bar app isn't running" in an agent's answer:** the list is still saved. Open the app to check statuses.
 - **"Bitbucket asked to slow down":** Bitbucket Cloud allows only a few merge-check requests a minute per token. Pull
   requests keep their last status, and are checked again a minute later, the ones that waited longest first.
