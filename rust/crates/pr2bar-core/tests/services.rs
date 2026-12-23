@@ -792,6 +792,23 @@ fn checking_notifying_and_merging() {
     assert_eq!(numbers(finds.waiting()), [8], "keeps what it knew");
     assert_eq!(finds.problems.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["Can't reach GitHub"], "and says so");
     assert_eq!(numbers(Discovery::load(found_dir.path()).waiting()), [8], "survives a restart");
+
+    // Only from the last days
+    let recent = |n: u32, days_ago: f64| FoundPr { since: Some(pr2bar_core::models::now() - days_ago * 86400.0), ..f(n, false) };
+    let undated = FoundPr { since: None, ..f(23, false) };
+    let some = || vec![recent(20, 1.0), recent(21, 40.0), undated.clone()];
+    take(&mut finds, some(), some(), vec![]);
+    assert_eq!((finds.new_ones().len(), finds.reviews().len()), (3, 3), "all by default");
+    finds.days = 30;
+    assert_eq!(numbers(finds.new_ones()), [20, 23], "an unknown date still shows");
+    assert_eq!(numbers(finds.waiting()), [23, 20]);
+    let more = || vec![recent(20, 1.0), recent(21, 40.0), recent(24, 2.0), recent(25, 31.0)];
+    assert_eq!(take(&mut finds, some(), more(), vec![]), [24], "tells only about recent ones");
+    finds.ignore(&[f(21, false).key]);
+    take(&mut finds, some(), more(), vec![]);
+    finds.days = 0;
+    assert_eq!(numbers(finds.new_ones()), [20, 23], "a choice about an older one is kept");
+    assert_eq!(finds.reviews().len(), 4, "the older ones are back");
     finds.take(&BTreeMap::new(), &BTreeMap::new(), &BTreeSet::new(), true);
     assert!(finds.saved.reviews.is_empty() && finds.saved.mine.is_empty(), "nothing left without an account");
     assert_eq!(Discovery::events(&[f(8, false)]), [ChangeEvent { key: "github.com/acme/web/pull/8".into(), url: "https://github.com/acme/web/pull/8".into(),

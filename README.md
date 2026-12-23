@@ -148,6 +148,10 @@ which the Merge button needs. To only follow merge requests, tick `read_api` ins
 - **On Bitbucket Cloud** your own are found in the workspaces of the repositories in your list. Reviews can only be asked
   for one repository at a time: pr2bar checks the ones in your list, and any you add in Settings.
 
+By default pr2bar finds every open one. To leave out old ones, set a number of days under **How far back** in Settings. It
+counts from when a pull request was opened or, for reviews on GitHub, from when you were asked. The ones already in your list
+stay.
+
 pr2bar looks every 10 minutes, and when you click Check now. With more than about 50 Bitbucket repositories it looks less
 often.
 

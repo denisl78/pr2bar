@@ -712,6 +712,8 @@ function findSettings() {
   const scope = model.findProblems?.find(x => x.needsScope);
   const field = h("input", { class: "in", style: "margin:6px 0 0", placeholder: "Paste a repository link", "aria-label": "Bitbucket repository link",
     onkeydown: e => { if (e.key === "Enter" && field.value.trim()) { const text = field.value; field.blur(); send("addRepo", { text }); } } });
+  const days = h("input", { type: "number", min: "1", max: "3650", step: "1", class: "in", style: "width:64px;height:24px;margin:0", placeholder: "All", value: f.days ? String(f.days) : "", "aria-label": "Only from the last days, empty for all",
+    onchange: () => send("setFindDays", { days: Math.max(0, Math.round(+days.value) || 0) }), onkeydown: e => { if (e.key === "Enter") days.blur(); } });
   return [h("div", { class: "sec" }, h("h2", {}, "Your pull requests"), h("p", {}, "pr2bar looks for open ones you created."),
       scope && h("div", { class: "err", role: "alert" }, scope.text + ". "),
       flip("Find my pull requests", "findMine", "mine"),
@@ -720,6 +722,8 @@ function findSettings() {
     h("div", { class: "sec" }, h("h2", {}, "To review"), h("p", {}, "Open pull requests that ask for your review and don't have it yet."),
       flip("Show what's waiting for my review", "reviews", "reviews"),
       f.reviews && [flip("Notify me when someone asks", "reviewNotify", "notify"), flip("Add them to the number in the menu bar", "reviewCount", "count")]),
+    (f.mine || f.reviews) && h("div", { class: "sec" }, h("h2", {}, "How far back"), h("p", {}, "Leave it empty to find every open one. What is in your list already stays."),
+      h("label", { class: "opt" }, h("span", {}, "Only from the last"), days, "days")),
     (f.mine || f.reviews) && model.connections.some(c => c.host === "bitbucket.org" && c.connected) && h("div", { class: "sec" }, h("h2", {}, "Bitbucket repositories to check"),
       h("p", {}, "Bitbucket can only be asked for reviews one repository at a time. Repositories in your list are checked already."),
       (model.repos || []).map(r => h("div", { class: "opt", style: "min-height:24px" }, h("span", {}, r), iconButton(I.close, `Remove ${r}`, () => send("removeRepo", { id: r })))), field)].filter(Boolean);
