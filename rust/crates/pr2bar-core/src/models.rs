@@ -128,6 +128,10 @@ pub struct Snapshot {
     /// GitHub and GitLab: how the Merge button merges it: "merge", "squash", "rebase" or "queue".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_method: Option<String>,
+    /// Set when it is behind its target branch and has to be brought up to date first, and the service can do that:
+    /// "merge" puts the target branch into it, "rebase" moves its commits on top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<String>,
     /// The newest comments by other people, oldest first. None when they couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments: Option<Vec<Comment>>,

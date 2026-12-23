@@ -270,6 +270,30 @@ impl Refresher {
             }
         }
     }
+
+    /// Brings one pull request up to date with its target branch, if it still is what the user confirmed.
+    /// None means the service took it on. Otherwise, why not.
+    pub fn update(&self, store: &Store, key: &str, head: Option<&str>, target: &str) -> io::Result<Option<String>> {
+        let state = store.read()?;
+        let link = state.prs.iter().find(|p| p.key == key).and_then(|p| PrLink::find(&p.url).into_iter().next());
+        let Some(link) = link else { return Ok(Some("It is no longer in the list".into())) };
+        let now = match self.client.snapshot(&link) {
+            Ok(s) => s,
+            Err(e) => return Ok(Some(e.message(link.service))),
+        };
+        record(store, &now, key)?;
+        let Some(head) = head.filter(|_| now.update.is_some()) else {
+            return Ok(Some(format!("Not updated, it changed: {}", now.summary)));
+        };
+        if now.head.as_deref() != Some(head) || now.target_branch != target {
+            return Ok(Some("Not updated, it changed since you last looked. Try again".into()));
+        }
+        let problem = self.client.update(&link, head).err().map(|e| e.message(link.service));
+        if let Ok(after) = self.client.snapshot(&link) {
+            record(store, &after, key)?;
+        }
+        Ok(problem)
+    }
 }
 
 fn record(store: &Store, snapshot: &Snapshot, key: &str) -> io::Result<()> {

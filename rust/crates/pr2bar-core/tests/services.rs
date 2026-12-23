@@ -1114,3 +1114,70 @@ fn comments() {
     let link = &PrLink::find(&format!("https://{key}"))[0];
     assert_eq!(client.snapshot(link).unwrap().comments, None);
 }
+
+/// Bringing a branch up to date, on the services that can do it.
+#[test]
+fn updating() {
+    let mock = Mock::start();
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::with(
+        Arc::new(|h: &str| Some(Credential { email: String::new(), token: if h == "gitlab.com" { "gl" } else { "gh" }.into() })),
+        Some(mock.base.clone()),
+        Duration::ZERO,
+    );
+    let w = World { store: Store::open(dir.path()).unwrap(), refresher: Refresher::new(client), mock, _dir: dir };
+    let update = |key: &str, head: &str| w.refresher.update(&w.store, key, Some(head), "main").unwrap();
+
+    // GitHub
+    let key = "github.com/acme/web/pull/7";
+    let route = "GQL acme/web/7";
+    let behind = || hub("BEHIND").pr(json!({"viewerCanUpdateBranch": true})).json();
+    w.add(&format!("https://{key}"), None);
+    let offered = |answer: Value| {
+        w.mock.set(json!({route: answer}));
+        w.run();
+        w.pr(key).snapshot.unwrap().update
+    };
+    assert_eq!(offered(hub("BEHIND").pr(json!({"viewerCanUpdateBranch": false})).json()), None, "somebody else's branch");
+    assert_eq!(offered(hub("CLEAN").pr(json!({"viewerCanUpdateBranch": true})).json()), None, "behind, but nobody minds");
+    let closed = hub("BEHIND").pr(json!({"viewerCanUpdateBranch": true, "state": "CLOSED"})).json();
+    assert_eq!(offered(closed), None);
+    assert_eq!(offered(behind()).as_deref(), Some("merge"));
+    assert_eq!(update(key, "old").as_deref(), Some("Not updated, it changed since you last looked. Try again"));
+    assert_eq!(w.refresher.update(&w.store, key, Some("aaa"), "dev").unwrap().as_deref(), Some("Not updated, it changed since you last looked. Try again"));
+    w.mock.set(json!({route: hub("CLEAN").json()}));
+    assert_eq!(update(key, "aaa").as_deref(), Some("Not updated, it changed: Ready to merge"));
+    assert!(w.mock.merges().is_empty(), "nothing was sent when stopped");
+    w.mock.set(json!({route: behind(), "GQL update": {"data": {"updatePullRequestBranch": null}, "errors": [{"type": "FORBIDDEN", "message": "needs workflow scope"}]}}));
+    assert_eq!(update(key, "aaa").as_deref(), Some("GitHub didn't update it: needs workflow scope"));
+    w.mock.set(json!({"GQL update": {"_code": 502}}));
+    assert_eq!(update(key, "aaa").as_deref(), Some("GitHub didn't confirm the update. Check the pull request before trying again"));
+    let sent = w.mock.merges().len();
+    let after = hub("BLOCKED").pr(json!({"headRefOid": "bbb"})).runs(vec![required("test", None)]).json();
+    w.mock.set(json!({"GQL update": {"data": {"updatePullRequestBranch": {"pullRequest": {"headRefOid": "bbb"}}}, "_then": {route: after}}}));
+    assert_eq!(update(key, "aaa"), None);
+    let all = w.mock.merges();
+    assert_eq!((sent, all.len()), (2, 3), "one request per attempt");
+    assert_eq!(serde_json::from_str::<Value>(all[2][1].as_str().unwrap()).unwrap(), json!({"id": "PR_7", "head": "aaa"}), "only the confirmed commit");
+    let s = w.pr(key).snapshot.unwrap();
+    assert_eq!((s.head.as_deref(), s.update), (Some("bbb"), None), "the new commit shows right away");
+    w.mock.set(json!({route: hub("CLEAN").pr(json!({"headRefOid": "bbb"})).json()}));
+    assert_eq!(titles(&w.run()), ["Ready to merge"], "and says when it can be merged");
+    w.edit(|s| drop(s.remove(&[key.to_string()])));
+
+    // GitLab
+    let key = "gitlab.com/acme/web/-/merge_requests/5";
+    let m = "/api/v4/projects/acme%2Fweb/merge_requests/5";
+    let put = "POST /api/v4/projects/42/merge_requests/5/rebase";
+    w.add(&format!("https://{key}"), None);
+    w.mock.set(json!({m: lab("need_rebase", json!({})), put: {"_code": 403, "_body": {"message": "403 Forbidden - Source branch is protected from force push"}}}));
+    w.run();
+    assert_eq!(w.pr(key).snapshot.unwrap().update.as_deref(), Some("rebase"));
+    assert_eq!(update(key, "aaa").as_deref(), Some("GitLab didn't update it: Forbidden - Source branch is protected from force push"));
+    w.mock.set(json!({put: {"_code": 403, "_body": {"error": "insufficient_scope"}}}));
+    assert_eq!(update(key, "aaa").as_deref(), Some("GitLab didn't update it: the token needs the api scope"));
+    assert!(w.refresher.client.update(&PrLink::find(&format!("https://{key}"))[0], "old").is_err(), "new commits stop it");
+    w.mock.set(json!({put: {"_code": 202, "_body": {"rebase_in_progress": true}, "_then": {m: lab("mergeable", json!({"sha": "bbb"}))}}}));
+    assert_eq!(update(key, "aaa"), None);
+    assert_eq!(w.pr(key).snapshot.unwrap().head.as_deref(), Some("bbb"));
+}

@@ -119,6 +119,10 @@ which the Merge button needs. To only follow merge requests, tick `read_api` ins
   the pull request changed. Bitbucket uses the repository's default merge strategy. GitHub uses the method you used last
   there, or the repository's default, and the confirmation says which. GitLab uses the project's merge method, and
   squashes if the merge request says so. Branches with a merge queue use the queue.
+- When the rules want a branch to be up to date and it is behind, hover over it and click **Update**, then confirm. On GitHub
+  this merges the target branch into it. On GitLab it rebases the branch, which rewrites its commits. The checks run again,
+  and you get a notification when it's ready to merge. If you have the branch on your computer, pull it before you continue
+  working. Bitbucket has no button for this.
 - The number on the panel icon is how many are ready to merge.
 - A speech bubble shows how many comments you haven't read. Click it to go to the first one. See [Comments](#comments).
 
@@ -194,7 +198,7 @@ add, group and remove pull requests by itself as it works.
 
 ## How it works
 
-- The app only reads from Bitbucket, GitHub and GitLab, except when you confirm a merge. The MCP server can't merge.
+- The app only reads from Bitbucket, GitHub and GitLab, except when you confirm a merge or an update. The MCP server can't merge.
 - Tokens are in the system keyring (GNOME Keyring or KWallet, the Keychain on macOS). The list is in
   `~/.local/share/pr2bar/prs.json`, or `~/Library/Application Support/pr2bar/prs.json` on macOS, and what pr2bar found is
   next to it in `found.json`.
