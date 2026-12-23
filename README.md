@@ -74,7 +74,8 @@ https://id.atlassian.com/manage-profile/security/api-tokens, choose Bitbucket, a
 `read:pullrequest:bitbucket`, `read:repository:bitbucket` and `read:user:bitbucket`. For the Merge button, also tick
 `write:pullrequest:bitbucket`. Enter your Atlassian email and the token.
 
-The user permission is how pr2bar knows which pull requests are yours. Without it, everything works except finding them.
+The user permission is how pr2bar knows which pull requests are yours. Without it, everything works except finding them
+and showing new comments.
 Tokens made before version 1.8 may not have it, and a token's permissions can't be changed later, so create a new one.
 
 **Bitbucket Data Center:** paste any pull request link from your server first. Settings then shows a
@@ -119,6 +120,7 @@ which the Merge button needs. To only follow merge requests, tick `read_api` ins
   there, or the repository's default, and the confirmation says which. GitLab uses the project's merge method, and
   squashes if the merge request says so. Branches with a merge queue use the queue.
 - The number on the panel icon is how many are ready to merge.
+- A speech bubble shows how many comments you haven't read. Click it to go to the first one. See [Comments](#comments).
 
 | Icon | Meaning |
 | --- | --- |
@@ -144,6 +146,15 @@ which the Merge button needs. To only follow merge requests, tick `read_api` ins
 
 pr2bar looks every 10 minutes, and when you click Check now. With more than about 50 Bitbucket repositories it looks less
 often.
+
+### Comments
+
+When someone comments on a pull request in your list, you get a notification that opens the comment, and a speech bubble with
+the number of new ones shows in the list. It goes away when you open the pull request from pr2bar, or choose **Mark as read** in
+its details. Replies and comments on the code count too. Your own comments, bots, and comments from before you added the
+pull request don't. After it is merged, pr2bar no longer looks. Notifications can be turned off in Settings.
+
+On Bitbucket Cloud the token needs `read:user:bitbucket` for this, so that pr2bar can tell which comments are yours.
 
 ### Merge order
 

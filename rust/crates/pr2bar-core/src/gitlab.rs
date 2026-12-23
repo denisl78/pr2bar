@@ -1,6 +1,7 @@
 //! gitlab.com and self-managed GitLab.
 
 use crate::client::{Answer, Client, Credential, MergeAnswer, Result, ServiceError, header_f64, read_answer};
+use crate::comments::Comment;
 use crate::discovery::{Findings, FoundPr, Search, service_date};
 use crate::json::{arr, int};
 use crate::link::PrLink;
@@ -42,7 +43,30 @@ impl Client {
         }
         let approvals = self.optional(&format!("{url}/approvals"), &link.host)?;
         let reviewers = self.optional(&format!("{url}/reviewers"), &link.host)?;
-        Ok(status::gitlab(&mr, approvals.as_ref(), reviewers.as_ref()))
+        let mut snapshot = status::gitlab(&mr, approvals.as_ref(), reviewers.as_ref());
+        snapshot.comments = self.gitlab_comments(link, &url, &mr);
+        Ok(snapshot)
+    }
+
+    fn gitlab_comments(&self, link: &PrLink, url: &str, mr: &Value) -> Option<Vec<Comment>> {
+        self.comments(url, int(&mr["user_notes_count"])?, &mr["updated_at"], || {
+            let me = self.me(&link.host, || {
+                let user = self.get(&format!("{}/v4/user", self.gitlab_root(&link.host)), &link.host, None)?;
+                Ok(user["username"].as_str().map(str::to_string))
+            })?;
+            let notes = self.get(&format!("{url}/notes?order_by=created_at&sort=desc&per_page=100"), &link.host, None).ok()?;
+            let notes = notes.as_array()?.iter().filter_map(|n| {
+                let by = n["author"]["username"].as_str().unwrap_or("");
+                // Notes such as "added 1 commit", and the users GitLab makes for project and group tokens.
+                let token = (by.starts_with("project_") || by.starts_with("group_")) && by.contains("_bot");
+                if n["system"].as_bool() == Some(true) || by == me || token {
+                    return None;
+                }
+                let at = service_date(n["created_at"].as_str());
+                Comment::new(n["author"]["name"].as_str(), at, n["body"].as_str().unwrap_or(""), format!("{}#note_{}", link.url(), int(&n["id"])?))
+            });
+            Some(notes.collect())
+        })
     }
 
     // Finding merge requests
