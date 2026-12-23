@@ -17,7 +17,7 @@ struct Saved {
     hosts: BTreeSet<String>,
     /// Which of those hosts are GitHub or GitLab servers, for when no pull request in the list tells.
     github_hosts: BTreeSet<String>,
-    #[serde(default)] // not in files from before version 1.8.2
+    #[serde(default)] // not in files from before version 2.0
     gitlab_hosts: BTreeSet<String>,
 }
 
