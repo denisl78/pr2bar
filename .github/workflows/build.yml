@@ -42,13 +42,16 @@ jobs:
   linux:
     # The oldest supported Ubuntu, so that the packages also install on older systems.
     runs-on: ubuntu-22.04
+    # Read only: the build runs code from hundreds of crates.
     permissions:
-      contents: write   # to publish the release for a version tag
+      contents: read
     defaults:
       run:
         working-directory: rust
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts to find
       - name: Install the libraries
         run: |
           sudo apt-get update
@@ -70,13 +73,28 @@ jobs:
           path: |
             rust/target/release/bundle/deb/*.deb
             rust/target/release/bundle/rpm/*.rpm
+
+  linux-release:
+    # Apart from the build, so that only this short job, which runs no outside code, can write to the repository.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pr2bar-linux
+          path: packages
       - name: Attach the packages to the release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The macOS job may be creating the same release at the same moment.
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file ../docs/release-notes.md ||
+            gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md ||
             sleep 10
-          gh release upload "$GITHUB_REF_NAME" target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm --clobber
+          gh release upload "$GITHUB_REF_NAME" packages/deb/*.deb packages/rpm/*.rpm --clobber

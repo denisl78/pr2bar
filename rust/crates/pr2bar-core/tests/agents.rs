@@ -86,6 +86,8 @@ fn setting_up_agents() {
     assert!(fs::read_link(home.join(".codex/AGENTS.md")).is_ok(), "and the link stays");
     assert_eq!(mode(&home.join(".codex/config.toml")), 0o600, "file permissions stay");
     assert_eq!(text(&home, ".codex/config.toml.pr2bar-backup"), TOML, "there is a backup");
+    assert_eq!(mode(&home.join(".copilot/mcp-config.json")), 0o600, "a new file is private");
+    assert!(!home.join(".copilot/mcp-config.json.pr2bar-new").exists(), "and nothing is left behind");
     let copilot: serde_json::Value = serde_json::from_str(&text(&home, ".copilot/mcp-config.json")).unwrap();
     assert_eq!(copilot["mcpServers"]["pr2bar"]["tools"].as_array().map(Vec::len), Some(1), "a new file is valid");
     let desktop: serde_json::Value = serde_json::from_str(&text(&home, ".config/Claude/claude_desktop_config.json")).unwrap();

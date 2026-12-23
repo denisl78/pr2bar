@@ -31,6 +31,12 @@ impl Store {
     pub fn open(directory: impl Into<PathBuf>) -> io::Result<Store> {
         let directory = directory.into();
         fs::create_dir_all(&directory)?;
+        // The list names repositories and the folders agents work in: not for other people on the same computer.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700));
+        }
         Ok(Store { directory, held: Vec::new() })
     }
 
@@ -166,6 +172,16 @@ mod tests {
         });
         assert!(failed.is_err());
         assert_eq!(store.read().unwrap().prs.len(), 1, "a failed edit saves nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pr2bar");
+        Store::open(&folder).unwrap();
+        assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     }
 
     #[test]
