@@ -12,7 +12,8 @@ declines, and groups related ones. The app works fine without them.
 
 In pr2bar, open Settings, click **Copy Claude Code command**, and run it in a terminal. It looks like this:
 
-    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp
+    claude mcp add --scope user pr2bar -- /usr/bin/pr2bar --mcp         # from the .deb or .rpm
+    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp     # from source, on Linux
 
 Check it with `claude mcp list`.
 
