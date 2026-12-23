@@ -25,7 +25,7 @@ static QUERY: LazyLock<String> = LazyLock::new(|| {
     nameWithOwner viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
     pullRequest(number: $number) {{
       id title state isDraft mergeable mergeStateStatus reviewDecision
-      isInMergeQueue isMergeQueueEnabled headRefName baseRefName headRefOid
+      isInMergeQueue isMergeQueueEnabled viewerCanUpdateBranch headRefName baseRefName headRefOid
       author {{ login ... on User {{ name }} }}
       latestOpinionatedReviews(first: 50) {{ nodes {{ state author {{ login ... on User {{ name }} }} }} }}
       reviewThreads(first: 100) {{ nodes {{ isResolved }} }}
@@ -58,6 +58,9 @@ static SEARCH: LazyLock<String> = LazyLock::new(|| {
 });
 
 const ENQUEUE: &str = "mutation($id: ID!, $head: GitObjectID) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { position } } }";
+
+/// With a merge, not a rebase: that would rewrite commits the user has on their computer.
+const UPDATE: &str = "mutation($id: ID!, $head: GitObjectID) { updatePullRequestBranch(input: { pullRequestId: $id, expectedHeadOid: $head, updateMethod: MERGE }) { pullRequest { headRefOid } } }";
 
 impl Client {
     fn github_root(&self, host: &str, graphql: bool) -> String {
@@ -202,6 +205,19 @@ impl Client {
             429 => Err(ServiceError::MergeRefused("too many requests, try again later".into())),
             400..=499 => Err(ServiceError::MergeRefused(reason.unwrap_or_else(|| format!("error {code}")))),
             _ => Err(ServiceError::MergeUnclear),
+        }
+    }
+
+    pub(crate) fn github_update(&self, link: &PrLink, head: &str) -> Result<()> {
+        let (repo, _) = self.github_pr(link)?;
+        let id = repo["pullRequest"]["id"].as_str().ok_or(ServiceError::BadAnswer)?;
+        match self.graphql(UPDATE, json!({"id": id, "head": head}), &link.host, None, |_| {}) {
+            Err(ServiceError::Offline | ServiceError::Server(_) | ServiceError::BadAnswer) => Err(ServiceError::UpdateUnclear),
+            Err(e) => Err(e),
+            Ok((_, errors)) => match errors.first() {
+                None => Ok(()),
+                Some(e) => Err(ServiceError::UpdateRefused(e["message"].as_str().unwrap_or("no reason given").into())),
+            },
         }
     }
 

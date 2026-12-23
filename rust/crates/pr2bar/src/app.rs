@@ -924,6 +924,10 @@ fn message(app: AppHandle, body: Value) {
             let head = body.get("head").and_then(Value::as_str).map(str::to_string);
             merge(&app, text("key"), head, text("target"));
         }
+        "updateBranch" => {
+            let head = body.get("head").and_then(Value::as_str).map(str::to_string);
+            update_branch(&app, text("key"), head, text("target"));
+        }
         "saveCredential" => save_credential(&app, text("host"), text("email"), text("token")),
         "removeCredential" => {
             shared(&app).credentials.remove(&text("host"));
@@ -1005,6 +1009,23 @@ fn merge(app: &AppHandle, key: String, head: Option<String>, target: String) {
         }
         list_changed(&app);
         run_js(&app, &format!("app.mergeResult({}, {}, {needs_scope})", js(&key), js(problem)));
+    });
+}
+
+/// Brings a branch up to date after the user confirmed it, then tells the page how it went.
+fn update_branch(app: &AppHandle, key: String, head: Option<String>, target: String) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shared = shared(&app);
+        let problem = shared.refresher.update(&shared.store, &key, head.as_deref(), &target);
+        let problem = problem.unwrap_or_else(|_| Some("Couldn't save the list".into()));
+        if problem.is_none() {
+            toast(&app, &format!("Updating from {target}. It can be merged once its checks pass"), false);
+            // The new commit and its checks take a moment to show up.
+            ui(&shared).next_refresh = now() + 10.0;
+        }
+        list_changed(&app);
+        run_js(&app, &format!("app.mergeResult({}, {}, false)", js(&key), js(problem)));
     });
 }
 

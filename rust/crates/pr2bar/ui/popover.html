@@ -263,7 +263,7 @@ let model = { groups: [], prs: [], settings: {}, connections: [] };
 let target = "";                       // group that pasted links go to
 const expanded = new Set();
 let asking = null;                     // the merge waiting for its second click
-const merging = new Set(), mergeProblem = {};
+const merging = new Set(), updating = new Set(), mergeProblem = {};
 let renaming = null, inSettings = false, naming = false;
 let tab = "mine", choosing = false, authorOpen = true;   // the two lists on the main page
 let page = "settings", openStep = null, guideOffered = false;   // the other pages: settings and the first-run guide
@@ -325,6 +325,7 @@ function prRow(p) {
     talkButton(p),
     h("div", { class: "acts" },
       canMerge(p) && asking?.key !== p.key && h("button", { class: "btn merge", onclick: () => askMerge(p) }, "Merge"),
+      canUpdate(p) && asking?.key !== p.key && h("button", { class: "btn merge", title: `Bring it up to date with ${s.targetBranch}`, onclick: () => askUpdate(p) }, "Update"),
       sessionApp(p) && iconButton(I.session, `Open session in ${sessionApp(p)}`, () => send("openSession", { key: p.key })),
       iconButton(I.copy, "Copy link", () => send("copy", { keys: [p.key] })),
       iconButton(I.close, "Stop tracking", () => send("remove", { keys: [p.key] }))),
@@ -334,8 +335,16 @@ function prRow(p) {
 }
 
 // Merging takes two clicks. What was on screen at the first one is sent along, so the app can refuse if it changed.
-const canMerge = p => statusOf(p) === "ready" && !p.error && !merging.has(p.key)
+const canMerge = p => statusOf(p) === "ready" && !p.error && !merging.has(p.key) && !updating.has(p.key)
   && !p.snapshot.checks.some(c => c.label === "Your merge permission" && c.state === "fail");
+// It is behind its target branch, and the service can bring it up to date. Asked twice too: it changes the branch.
+const canUpdate = p => !!p.snapshot?.update && !isOver(p) && !p.error && !updating.has(p.key) && !merging.has(p.key);
+function askUpdate(p) {
+  delete mergeProblem[p.key];
+  asking = { key: p.key, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch, update: p.snapshot.update };
+  render();
+  document.querySelector(".confirm .btn")?.focus({ focusVisible: false });
+}
 function askMerge(p) {
   delete mergeProblem[p.key];
   asking = { key: p.key, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch, how: p.snapshot.mergeMethod };
@@ -345,6 +354,14 @@ function askMerge(p) {
 const HOW = { squash: "Squash and merge into", rebase: "Rebase and merge into", queue: "Add to the merge queue for" };
 function mergeArea(p) {
   if (merging.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Merging"));
+  if (updating.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Updating"));
+  if (asking?.key === p.key && asking.update) {
+    const branch = p.snapshot.sourceBranch, q = asking.update === "rebase" ? `Rebase ${branch} onto ${asking.target}?` : `Merge ${asking.target} into ${branch}?`;
+    return h("div", { class: "confirm", role: "group", "aria-label": "Confirm update" },
+      h("span", { class: "q", title: `${q}\n${asking.update === "rebase" ? "This rewrites the commits of the branch." : "This adds a commit to the branch."} Its checks run again.` }, q),
+      h("button", { class: "btn", onclick: () => { asking = null; render(); } }, "Cancel"),
+      h("button", { class: "btn go", onclick: () => { const a = asking; asking = null; updating.add(a.key); send("updateBranch", { key: a.key, head: a.head, target: a.target }); render(); } }, "Update"));
+  }
   if (asking?.key === p.key) return h("div", { class: "confirm", role: "group", "aria-label": "Confirm merge" },
     h("span", { class: "q", title: asking.target }, `${HOW[asking.how] || "Merge into"} ${asking.target}?`),
     h("button", { class: "btn", onclick: () => { asking = null; render(); } }, "Cancel"),
@@ -352,6 +369,7 @@ function mergeArea(p) {
   const problem = mergeProblem[p.key];
   return problem && h("div", { class: "problem", role: "alert" }, h("span", {}, problem.text),
     problem.resume && h("button", { class: "link", onclick: () => send("copyResume", { key: p.key }) }, "Copy resume command"),
+    canUpdate(p) && h("button", { class: "link", onclick: () => askUpdate(p) }, "Update branch"),
     problem.scope && h("button", { class: "link", onclick: () => { delete mergeProblem[p.key]; editing[p.host] = true; showSettings(); } }, "Update token"),
     h("button", { class: "link", onclick: () => { delete mergeProblem[p.key]; render(); } }, "Dismiss"));
 }
@@ -445,7 +463,7 @@ function render() {
   if (inSettings) return;
   // Withdraw the question if the pull request changed while it was open.
   const asked = asking && model.prs.find(p => p.key === asking.key);
-  if (asking && !(asked && canMerge(asked) && (asked.snapshot.head ?? null) === asking.head && asked.snapshot.targetBranch === asking.target)) asking = null;
+  if (asking && !(asked && (asking.update ? canUpdate(asked) && asked.snapshot.update === asking.update : canMerge(asked)) && (asked.snapshot.head ?? null) === asking.head && asked.snapshot.targetBranch === asking.target)) asking = null;
   const wasTyping = document.activeElement === $("paste"), top = $("scroll").scrollTop;
   if (target && !model.groups.some(g => g.id === target)) target = "";
   if (!naming) {
@@ -711,7 +729,7 @@ function renderSettings() {
   const st = model.settings;
   $("shead").replaceChildren(iconButton(I.back, "Back", hideSettings), "Settings");
   $("sbody").replaceChildren(
-    h("div", { class: "sec" }, h("h2", {}, "Accounts"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes on Bitbucket, GitHub or GitLab unless you confirm a merge."), model.connections.map(account)),
+    h("div", { class: "sec" }, h("h2", {}, "Accounts"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes on Bitbucket, GitHub or GitLab unless you confirm it."), model.connections.map(account)),
     ...(model.connections.some(c => c.connected) ? findSettings() : []),
     h("div", { class: "sec" }, h("h2", {}, "Coding agents"),
       h("p", {}, "Let them add, move and remove pull requests here. Each file is backed up before it changes."),
@@ -754,7 +772,7 @@ const app = {
     if (inSettings) renderSettings();
   },
   mergeResult(key, problem, scope) {
-    merging.delete(key);
+    merging.delete(key); updating.delete(key);
     if (problem) mergeProblem[key] = { text: problem, scope };
     if (!renaming) render();
   },
