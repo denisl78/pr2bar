@@ -1,6 +1,7 @@
 //! The list as it is saved in `prs.json`. The field names and date format match the Swift app,
 //! so both can use the same file: every field Swift requires is always written.
 
+use crate::comments::Comment;
 use crate::link::{PrLink, Service};
 use crate::session::AgentSession;
 use serde::{Deserialize, Serialize};
@@ -127,6 +128,9 @@ pub struct Snapshot {
     /// GitHub and GitLab: how the Merge button merges it: "merge", "squash", "rebase" or "queue".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_method: Option<String>,
+    /// The newest comments by other people, oldest first. None when they couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<Vec<Comment>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +158,12 @@ pub struct TrackedPr {
     /// The pull request that has to be merged before this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// When the newest comment was written that a notification could tell about. None before the first look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments_told: Option<Timestamp>,
+    /// When the newest comment was written that the user has read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments_seen: Option<Timestamp>,
 }
 
 impl TrackedPr {
@@ -270,6 +280,8 @@ impl AppState {
                     baseline: None,
                     session: session.cloned(),
                     after: None,
+                    comments_told: None,
+                    comments_seen: None,
                 });
                 result.added.push(key);
             }

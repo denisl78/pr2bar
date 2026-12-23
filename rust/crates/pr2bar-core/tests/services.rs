@@ -972,3 +972,145 @@ fn gitlab() {
     w.mock.set(json!({"GitLab search": {"data": {"currentUser": null}}}));
     assert_eq!(c.discover(Service::Gitlab, host, &Search::default()), Err(ServiceError::BadAnswer));
 }
+
+/// Every service, the same story: old comments are quiet, new ones by other people are told once.
+#[test]
+fn comments() {
+    let mock = Mock::start();
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::with(
+        Arc::new(|h: &str| {
+            let (email, token) = match h {
+                "bitbucket.org" => ("me@example.com", "good"),
+                "git.corp.io" => ("", "dc"),
+                "gitlab.com" => ("", "gl"),
+                _ => ("", "gh"),
+            };
+            Some(Credential { email: email.into(), token: token.into() })
+        }),
+        Some(mock.base.clone()),
+        Duration::ZERO,
+    );
+    let w = World { store: Store::open(dir.path()).unwrap(), refresher: Refresher::new(client), mock, _dir: dir };
+    let told = || w.refresher.run(&w.store, false).unwrap().comments;
+    let unread = |key: &str| w.pr(key).unread().iter().map(|c| format!("{}: {}", c.author, c.text)).collect::<Vec<_>>();
+    let at = |minute: u32| format!("2026-01-02T10:{minute:02}:00Z");
+
+    // GitHub: on the pull request, on the code, and what doesn't count
+    let by = |name: &str, kind: &str| json!({"__typename": kind, "login": name.to_lowercase(), "name": name});
+    let gh = |comments: Value, reviews: Value| {
+        let mut h = json!({"data": {"repository": {"viewerPermission": "WRITE", "pullRequest": {"id": "PR_1", "title": "Add cache", "state": "OPEN", "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN", "headRefName": "a", "baseRefName": "main", "headRefOid": "aaa", "author": by("Me", "User")}}}});
+        h["data"]["repository"]["pullRequest"]["comments"] = json!({"nodes": comments});
+        h["data"]["repository"]["pullRequest"]["reviews"] = json!({"nodes": reviews});
+        w.mock.set(json!({"GQL acme/web/1": h}));
+    };
+    let direct = |id: i64, m: u32, who: Value, mine: bool, text: &str| {
+        json!({"databaseId": id, "createdAt": at(m), "bodyText": text, "viewerDidAuthor": mine, "isMinimized": false, "author": who})
+    };
+    let review = |id: i64, m: u32, who: &str, body: &str, on_code: Value| {
+        json!({"databaseId": id, "submittedAt": at(m), "bodyText": body, "viewerDidAuthor": false, "isMinimized": false, "author": by(who, "User"), "comments": {"nodes": on_code}})
+    };
+    let key = "github.com/acme/web/pull/1";
+    w.add(&format!("https://{key}"), None);
+    let old = direct(1, 1, by("Ana", "User"), false, "Old one");
+    gh(json!([old]), json!([]));
+    assert!(told().is_empty(), "what was there before is quiet");
+    assert!(unread(key).is_empty(), "and counts as read");
+    let quiet = [direct(2, 2, by("Me", "User"), true, "Mine"), direct(3, 3, by("Checker", "Bot"), false, "Coverage 80%")];
+    gh(json!([old, quiet[0], quiet[1]]), json!([review(4, 4, "Lee", "", json!([]))]));
+    assert!(told().is_empty(), "my own, bots, and an approval without a word");
+    let new = direct(5, 5, by("Ana", "User"), false, "Why  not\n Redis?");
+    gh(json!([old, quiet[0], quiet[1], new]), json!([]));
+    assert_eq!(told(), [ChangeEvent { key: key.into(), url: format!("https://{key}#issuecomment-5"), title: "Ana commented".into(),
+        subtitle: "web #1".into(), body: "Add cache\nWhy not Redis?".into() }]);
+    assert!(told().is_empty(), "told once");
+    assert_eq!(unread(key), ["Ana: Why not Redis?"], "unread until opened");
+    let inline = review(6, 6, "Lee", "", json!([{"bodyText": "Typo here"}]));
+    gh(json!([new]), json!([inline]));
+    let e = told();
+    assert_eq!((titles(&e), e[0].url.as_str()), (vec!["Lee commented"], "https://github.com/acme/web/pull/1#pullrequestreview-6"), "on the code");
+    assert_eq!(unread(key), ["Ana: Why not Redis?", "Lee: Typo here"]);
+    gh(Value::Null, Value::Null);
+    w.mock.set(json!({"GQL acme/web/1": {"_code": 502}}));
+    assert!(told().is_empty());
+    assert_eq!(unread(key).len(), 2, "kept when GitHub can't be read");
+    w.edit(|s| s.prs[0].mark_read());
+    assert!(unread(key).is_empty(), "read");
+    gh(json!([direct(7, 7, by("Ana", "User"), false, "a"), direct(8, 8, by("Ana", "User"), false, "b")]), json!([]));
+    assert_eq!(titles(&told()), ["Ana left 2 comments"]);
+    gh(json!([direct(9, 9, by("Ana", "User"), false, "c"), direct(10, 10, Value::Null, false, "d")]), json!([]));
+    assert_eq!(titles(&told()), ["2 new comments"]);
+    w.refresher.merge(&w.store, key, Some("other"), "main").unwrap();
+    gh(json!([direct(11, 11, by("Ana", "User"), false, "e")]), json!([]));
+    w.refresher.merge(&w.store, key, Some("other"), "main").unwrap();
+    assert_eq!(titles(&told()), ["Ana commented"], "one that a merge saw first is still told");
+    w.edit(|s| drop(s.remove(&[key.to_string()])));
+
+    // GitLab
+    let key = "gitlab.com/acme/web/-/merge_requests/5";
+    let m = "/api/v4/projects/acme%2Fweb/merge_requests/5";
+    let note = |id: i64, m: u32, who: &str, system: bool| json!({"id": id, "body": format!("Note {id}"), "system": system, "created_at": at(m), "author": {"name": who, "username": who.to_lowercase()}});
+    let gl = |count: i64, notes: Value| {
+        w.mock.set(json!({m: lab("mergeable", json!({"user_notes_count": count, "updated_at": at(count as u32)})), format!("{m}/notes"): notes, "/api/v4/user": {"username": "me"}}));
+    };
+    w.add(&format!("https://{key}"), None);
+    gl(0, json!([]));
+    assert!(told().is_empty());
+    assert!(w.mock.dump().get(format!("got {m}/notes")).is_none(), "nothing to read");
+    gl(3, json!([note(4, 4, "project_7_bot_ab", false), note(3, 3, "Ana", true), note(2, 2, "Me", false), note(1, 1, "Ana", false)]));
+    let e = told();
+    assert_eq!((titles(&e), e[0].url.clone()), (vec!["Ana commented"], format!("https://{key}#note_1")), "the first comment ever");
+    told();
+    assert_eq!(w.mock.dump()[format!("got {m}/notes")], 1, "read again only after a change");
+    w.mock.set(json!({m: lab("mergeable", json!({"user_notes_count": 9})), format!("{m}/notes"): {"_code": 500}}));
+    assert!(told().is_empty());
+    assert_eq!((w.pr(key).error.clone(), unread(key).len()), (None, 1), "a failure doesn't spoil the status");
+    w.edit(|s| drop(s.remove(&[key.to_string()])));
+
+    // Bitbucket Cloud
+    let key = "bitbucket.org/acme/api/pull-requests/7";
+    let base = format!("{P}7");
+    let said = |id: i64, m: u32, who: &str, more: Value| {
+        let mut c = json!({"id": id, "created_on": at(m), "content": {"raw": format!("Say {id}")}, "user": {"display_name": who, "uuid": format!("{{{who}}}"), "type": "user"}});
+        for (k, v) in more.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        c
+    };
+    let cloud = |count: i64, list: Value| {
+        let mut pr = open_pr();
+        pr["comment_count"] = json!(count);
+        w.mock.set(json!({base.clone(): pr, format!("{base}/comments"): {"values": list}, "/2.0/user": {"uuid": "{Me}"}}));
+    };
+    w.add(&format!("https://{key}"), None);
+    cloud(1, json!([said(1, 1, "Ana", json!({}))]));
+    assert!(told().is_empty());
+    cloud(5, json!([said(5, 5, "Ana", json!({})), said(4, 4, "Ana", json!({"deleted": true})), said(3, 3, "Ana", json!({"pending": true})), said(2, 2, "Me", json!({}))]));
+    let e = told();
+    assert_eq!((titles(&e), e[0].url.clone()), (vec!["Ana commented"], format!("https://{key}/_/diff#comment-5")));
+    w.edit(|s| drop(s.remove(&[key.to_string()])));
+
+    // Bitbucket Data Center, with a reply inside another comment
+    let key = "git.corp.io/projects/OPS/repos/deploy/pull-requests/9";
+    let base = "/rest/api/1.0/projects/OPS/repos/deploy/pull-requests/9";
+    let dc = |id: i64, m: i64, name: &str, replies: Value| json!({"id": id, "text": format!("Text {id}"), "createdDate": 1767348000000i64 + m * 60000, "author": {"name": name, "displayName": name, "type": "NORMAL"}, "comments": replies});
+    let server = |properties: Value, updated: i64, list: Value| {
+        w.mock.set(json!({base: {"title": "Deploy", "state": "OPEN", "updatedDate": updated, "properties": properties, "author": {"user": {"displayName": "Me"}},
+            "fromRef": {"displayId": "a", "latestCommit": "c1"}, "toRef": {"displayId": "main"}}, format!("{base}/activities"): {"values": list}}));
+    };
+    w.add(&format!("https://{key}"), None);
+    server(json!({"openTaskCount": 0}), 1, json!([]));
+    assert!(told().is_empty());
+    let reply = dc(3, 3, "Ana", json!([]));
+    server(json!({"commentCount": 3}), 2, json!([{"action": "APPROVED"}, {"action": "COMMENTED", "comment": reply}, {"action": "COMMENTED", "comment": dc(1, 1, "Me@Corp", json!([reply]))}]));
+    let e = told();
+    assert_eq!((titles(&e), e[0].url.clone()), (vec!["Ana commented"], format!("https://{key}/overview?commentId=3")), "a reply, once");
+
+    // Whose token it is isn't known: rather nothing than the user's own comments
+    let key = "bitbucket.org/acme/api/pull-requests/7";
+    let client = Client::with(Arc::new(|_: &str| Some(Credential { email: "me@example.com".into(), token: "good".into() })), Some(w.mock.base.clone()), Duration::ZERO);
+    w.mock.set(json!({"/2.0/user": {"_code": 403}}));
+    let link = &PrLink::find(&format!("https://{key}"))[0];
+    assert_eq!(client.snapshot(link).unwrap().comments, None);
+}
