@@ -1,5 +1,5 @@
-//! Tests of checking, notifying and merging, against the same pretend Bitbucket and GitHub
-//! (`mock_server.py`). One test, in order: each part builds on the one before.
+//! Tests of checking, notifying and merging, against a pretend Bitbucket, GitHub and GitLab
+//! (`mock_server.py`). One test per service or two, in order: each part builds on the one before.
 
 use pr2bar_core::changes::ChangeEvent;
 use pr2bar_core::client::{Client, Credential, ServiceError};
@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::TcpStream;
 use std::process::{Child, Command};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 struct Mock {
@@ -21,7 +22,9 @@ struct Mock {
 
 impl Mock {
     fn start() -> Mock {
-        let port = 20000 + (std::process::id() % 20000) as u16;
+        // One server per test: they run at the same time.
+        static STARTED: AtomicU16 = AtomicU16::new(0);
+        let port = 20000 + (std::process::id() % 20000) as u16 + STARTED.fetch_add(1, Ordering::Relaxed);
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock_server.py");
         let process = Command::new("python3").arg(script).arg(port.to_string()).spawn().expect("python3");
         for _ in 0..50 {
@@ -801,4 +804,171 @@ fn checking_notifying_and_merging() {
     assert_eq!((plan.repos.clone(), plan.workspaces.clone()), (vec!["acme/api".to_string(), "other/tools".into()], vec!["acme".to_string(), "other".into()]));
     let many = Search { repos: (1..=100).map(|n| format!("a/{n}")).collect(), ..Search::default() };
     assert_eq!((Discovery::interval(&[plan]), Discovery::interval(&[many])), (600.0, 1200.0), "how often it looks");
+}
+
+/// Closer to a real answer than the fields pr2bar reads: `more` replaces some of them.
+fn lab(verdict: &str, more: Value) -> Value {
+    let mut mr = json!({"project_id": 42, "iid": 5, "title": "Add cache", "state": "opened", "draft": false, "sha": "aaa",
+        "source_branch": "cache", "target_branch": "main", "author": {"name": "Dana", "username": "dana"},
+        "merge_status": "can_be_merged", "detailed_merge_status": verdict, "has_conflicts": false,
+        "blocking_discussions_resolved": true, "squash_on_merge": false, "merge_when_pipeline_succeeds": false,
+        "head_pipeline": null, "user": {"can_merge": true}});
+    for (k, v) in more.as_object().unwrap() {
+        mr[k] = v.clone();
+    }
+    mr
+}
+
+#[test]
+fn gitlab() {
+    let mock = Mock::start();
+    let dir = tempfile::tempdir().unwrap();
+    let gl = Credential { email: String::new(), token: "gl".into() };
+    let given = gl.clone();
+    let hosts = ["gitlab.com", "git.corp.io"];
+    let client = Client::with(Arc::new(move |h: &str| hosts.contains(&h).then(|| given.clone())), Some(mock.base.clone()), Duration::ZERO);
+    let w = World { store: Store::open(dir.path()).unwrap(), refresher: Refresher::new(client), mock, _dir: dir };
+    let c = &w.refresher.client;
+    let k = "gitlab.com/acme/tools/web/-/merge_requests/5";
+    let m = "/api/v4/projects/acme%2Ftools%2Fweb/merge_requests/5";
+    w.add(&format!("https://{k}"), None);
+    let person = |name: &str, state: &str| json!({"user": {"name": name}, "state": state});
+    let look = |mr: Value, left: i64, approved: &[&str], reviewers: Value| -> (Snapshot, Vec<ChangeEvent>) {
+        let by: Vec<Value> = approved.iter().map(|n| json!({"user": {"name": n}})).collect();
+        w.mock.set(json!({m: mr, format!("{m}/approvals"): {"approvals_left": left, "approved_by": by}, format!("{m}/reviewers"): reviewers}));
+        let events = w.run();
+        let pr = w.pr("merge_requests/5");
+        assert_eq!(pr.error, None);
+        (pr.snapshot.unwrap(), events)
+    };
+    let none = || json!([]);
+    let pipeline = |status: &str| json!({"head_pipeline": {"status": status}});
+
+    // Status
+    let (s, e) = look(lab("not_approved", pipeline("success")), 2, &[], none());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Blocked, "Needs 2 more approvals"));
+    assert!(e.is_empty(), "no notification for the first check");
+    assert_eq!((s.author.as_str(), s.source_branch.as_str(), s.target_branch.as_str(), s.head.as_deref()), ("Dana", "cache", "main", Some("aaa")));
+    let (s, e) = look(lab("not_approved", pipeline("success")), 1, &["Lee"], none());
+    assert_eq!(s.summary, "Needs 1 more approval");
+    assert_eq!(titles(&e), ["Approved by Lee"]);
+    let (s, e) = look(lab("mergeable", json!({"squash_on_merge": true, "head_pipeline": {"status": "success"}})), 0, &["Lee"], none());
+    assert_eq!((s.status, s.summary.as_str(), s.merge_method.as_deref()), (Status::Ready, "Ready to merge", Some("squash")));
+    assert_eq!(titles(&e), ["Ready to merge"]);
+    assert_eq!(e[0].subtitle, "web #5");
+    let (s, e) = look(lab("ci_still_running", pipeline("running")), 0, &[], none());
+    assert_eq!((s.status, s.summary.as_str(), s.builds.running), (Status::Running, "Pipeline is running", 1));
+    assert!(e.is_empty(), "running is quiet");
+    let (s, e) = look(lab("ci_must_pass", pipeline("failed")), 1, &[], none());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Blocked, "Needs 1 more approval · Pipeline failed"), "more than GitLab's first reason");
+    assert_eq!(titles(&e), ["Pipeline failed"]);
+    assert_eq!(look(lab("ci_must_pass", json!({})), 0, &[], none()).0.summary, "A pipeline has to pass", "there is none yet");
+    assert_eq!(look(lab("mergeable", pipeline("failed")), 0, &[], none()).0.summary, "Ready to merge · Pipeline failed", "advisory pipeline");
+    let sent_back = || json!([person("Noa", "requested_changes"), person("Lee", "unreviewed")]);
+    let (s, e) = look(lab("requested_changes", json!({"blocking_discussions_resolved": false})), 0, &[], sent_back());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Blocked, "Changes requested by Noa · Unresolved threads"));
+    assert_eq!(titles(&e), ["No longer ready to merge"]);
+    let (s, _) = look(lab("mergeable", json!({})), 0, &[], sent_back());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Ready, "Ready to merge · Changes requested by Noa"), "only advice on the free tier");
+    let (s, e) = look(lab("conflict", json!({"has_conflicts": true, "merge_status": "cannot_be_merged"})), 0, &[], none());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Conflict, "Conflicts with main"));
+    assert_eq!(titles(&e), ["Merge conflict"]);
+    assert_eq!(look(lab("need_rebase", json!({})), 0, &[], none()).0.summary, "Behind main, needs a rebase");
+    let (s, _) = look(lab("some_new_rule", json!({})), 0, &[], none());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Blocked, "Blocked by GitLab: some new rule"), "a rule from a newer GitLab");
+    assert_eq!(look(lab("draft_status", json!({"draft": true})), 1, &[], none()).0.status, Status::Draft);
+    assert_eq!(look(lab("mergeable", json!({"user": {"can_merge": false}})), 0, &[], none()).0.summary, "Ready to merge by someone with access");
+    let in_turn = json!([lab("unchecked", json!({"_next": 1})), lab("mergeable", json!({"_next": 1}))]);
+    assert_eq!(look(in_turn, 0, &[], none()).0.status, Status::Ready, "asks again when GitLab is still working it out");
+    let (s, e) = look(lab("checking", json!({})), 0, &[], none());
+    assert_eq!(s.status, Status::Unknown, "still unknown");
+    assert!(e.is_empty(), "unknown is quiet");
+    let mut old = lab("", json!({}));
+    old.as_object_mut().unwrap().remove("detailed_merge_status");
+    assert_eq!(look(old, 0, &[], none()).0.status, Status::Ready, "servers before 15.6");
+    w.mock.set(json!({m: lab("mergeable", json!({})), format!("{m}/approvals"): {"_code": 404}, format!("{m}/reviewers"): {"_code": 403}}));
+    w.run();
+    assert_eq!(w.pr("merge_requests/5").status(), Some(Status::Ready), "extra details may be missing");
+
+    // Closed, and opened again
+    let (s, e) = look(lab("not_open", json!({"state": "closed"})), 0, &[], none());
+    assert_eq!(s.summary, "Closed");
+    assert_eq!(titles(&e), ["Closed"]);
+    assert_eq!(titles(&look(lab("mergeable", json!({})), 0, &[], none()).1), ["Ready to merge"], "opened again");
+    let mut hundred = AppState::default();
+    hundred.add(&(1..=100).flat_map(|n| PrLink::find(&format!("https://gitlab.com/a/b/-/merge_requests/{n}"))).collect::<Vec<_>>(), None, None);
+    assert_eq!(Refresher::interval(&hundred), 120.0, "long GitLab lists aren't checked less often");
+
+    // Problems
+    let trouble = |answer: Value| {
+        w.mock.set(json!({m: answer}));
+        w.run();
+        w.pr("merge_requests/5").error
+    };
+    assert_eq!(trouble(json!({"_code": 404})).as_deref(), Some("Not found, or the token can't see it"));
+    assert_eq!(trouble(json!({"_code": 502})).as_deref(), Some("GitLab answered with error 502"));
+    assert_eq!(trouble(json!({"_code": 429, "_headers": {"Retry-After": "90"}})).as_deref(), Some("GitLab's request limit was reached"));
+    w.refresher.paused_until.lock().unwrap().clear();
+
+    // Tokens
+    let me = "/api/v4/personal_access_tokens/self";
+    let tried = |routes: Value| {
+        w.mock.set(routes);
+        c.verify(Service::Gitlab, "gitlab.com", "", &gl).map(|e| e.message(Service::Gitlab))
+    };
+    let missing = Some("This token is missing the api or read_api scope".to_string());
+    assert_eq!(tried(json!({me: {"id": 1, "scopes": ["api"]}})), None);
+    assert_eq!(tried(json!({me: {"id": 1, "scopes": ["read_user", "read_api"]}})), None);
+    assert_eq!(tried(json!({me: {"id": 1, "scopes": ["read_user"]}})), missing);
+    assert_eq!(tried(json!({me: {"id": 1, "granular_scopes": [{"access": "user"}]}})), None, "fine-grained");
+    assert_eq!(tried(json!({me: {"_code": 404}, "/api/v4/user": {"id": 7}})), None, "older servers");
+    let bad = Credential { email: String::new(), token: "bad".into() };
+    assert_eq!(c.verify(Service::Gitlab, "gitlab.com", "", &bad), Some(ServiceError::BadCredential));
+
+    // Merging
+    let put = "POST /api/v4/projects/42/merge_requests/5/merge";
+    let project = "/api/v4/projects/42";
+    let try_merge = || w.merge(k, "aaa", "main");
+    look(lab("mergeable", json!({"sha": "bbb"})), 0, &[], none());
+    let updated = MergeOutcome::Stopped("Not merged, it was updated since you last looked. Review it, then merge again".into());
+    assert_eq!(try_merge(), updated, "new commits stop a merge");
+    w.mock.set(json!({m: lab("not_approved", json!({}))}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("Not merged, it changed: Needs an approval".into()));
+    w.mock.set(json!({m: lab("mergeable", json!({})), project: {"id": 42, "merge_trains_enabled": true}}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("GitLab didn't merge it: this project uses merge trains, so add it to the train on GitLab".into()));
+    assert!(w.mock.dump()["merges"].is_null(), "nothing was sent when stopped");
+    w.mock.set(json!({project: {"id": 42, "merge_trains_enabled": false}, put: {"_code": 403, "_body": {"error": "insufficient_scope", "scope": "api"}}}));
+    assert_eq!(try_merge(), MergeOutcome::NeedsScope("This token can't merge. It needs the api scope".into()));
+    w.mock.set(json!({put: {"_code": 401, "_body": {"message": "401 Unauthorized"}}}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("GitLab didn't merge it: you may not be allowed to merge into this branch".into()));
+    w.mock.set(json!({put: {"_code": 409, "_body": {"message": "SHA does not match HEAD of source branch: bbb"}}}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("GitLab didn't merge it: SHA does not match HEAD of source branch: bbb".into()));
+    w.mock.set(json!({put: {"_code": 502}}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("GitLab didn't confirm the merge. Check the pull request before trying again".into()));
+    let sent = w.mock.merges().len();
+    w.mock.set(json!({put: {"_code": 200, "_body": {"state": "merged"}, "_then": {m: lab("not_open", json!({"state": "merged"}))}}}));
+    assert_eq!(try_merge(), MergeOutcome::Merged);
+    let puts = w.mock.merges();
+    assert_eq!((sent, puts.len()), (4, 5), "one request per attempt");
+    assert_eq!(puts.last().unwrap()[1], r#"{"sha":"aaa"}"#, "only the confirmed commit, with the merge request's own settings");
+
+    // Finding merge requests
+    let node = |n: u32, title: &str, state: Option<&str>, host: &str| {
+        json!({"webUrl": format!("https://{host}/acme/web/-/merge_requests/{n}"), "title": title, "draft": false, "createdAt": "2026-01-02T10:00:00Z",
+               "author": {"name": "Dana"}, "reviewers": {"nodes": [
+                   {"id": "gid://gitlab/User/1", "mergeRequestInteraction": {"reviewState": "APPROVED"}},
+                   {"id": "gid://gitlab/User/7", "mergeRequestInteraction": {"reviewState": state}}]}})
+    };
+    let host = "git.corp.io";
+    w.mock.set(json!({"GitLab search": {"data": {"currentUser": {"id": "gid://gitlab/User/7",
+        "mine": {"nodes": [node(1, "Mine", None, host), node(9, "Elsewhere", None, "evil.example")]},
+        "asked": {"nodes": [node(2, "Look", Some("UNREVIEWED"), host), node(3, "Approved", Some("APPROVED"), host), node(4, "Back", Some("REQUESTED_CHANGES"), host),
+            node(5, "Commented", Some("REVIEWED"), host), node(6, "Started", Some("REVIEW_STARTED"), host)]}}}}}));
+    let hits = c.discover(Service::Gitlab, host, &Search::default()).unwrap();
+    assert_eq!(hits.mine.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Mine"], "only links to the server that was asked");
+    assert_eq!(hits.reviews.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Look", "Back", "Started"], "my own review counts, not somebody else's");
+    assert_eq!(hits.reviews.iter().map(|p| p.changes_asked).collect::<Vec<_>>(), [false, true, false], "whose turn it is");
+    assert_eq!(hits.mine[0].since, Some(1767348000.0));
+    w.mock.set(json!({"GitLab search": {"data": {"currentUser": null}}}));
+    assert_eq!(c.discover(Service::Gitlab, host, &Search::default()), Err(ServiceError::BadAnswer));
 }

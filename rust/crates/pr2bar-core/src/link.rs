@@ -7,26 +7,28 @@ pub enum Service {
     #[default]
     Bitbucket,
     Github,
+    Gitlab,
 }
 
 impl Service {
     pub fn name(self) -> &'static str {
         match self {
             Service::Github => "GitHub",
+            Service::Gitlab => "GitLab",
             Service::Bitbucket => "Bitbucket",
         }
     }
 }
 
-/// A pull request link, from Bitbucket Cloud, GitHub, or a company's own Bitbucket or GitHub server.
+/// A pull request link, from Bitbucket Cloud, GitHub, GitLab, or a company's own server. GitLab calls them merge requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrLink {
     pub service: Service,
-    /// "bitbucket.org", "github.com" or "git.company.com"
+    /// "bitbucket.org", "github.com", "gitlab.com" or "git.company.com"
     pub host: String,
     /// Data Center only, e.g. "/bitbucket"; usually empty
     pub context_path: String,
-    /// workspace, project key, "~user", or GitHub owner
+    /// workspace, project key, "~user", GitHub owner, or GitLab group with its subgroups: "group/team"
     pub project: String,
     pub slug: String,
     pub number: u64,
@@ -47,6 +49,10 @@ static SERVER: LazyLock<Regex> = LazyLock::new(|| {
 static GITHUB: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)https?://(?:www\.)?([a-z0-9.\-]+(?::\d+)?)/({PART})/({PART})/pull/(\d+)")).unwrap()
 });
+/// gitlab.com, and GitLab on any other address. Links made before GitLab 12 have no "/-".
+static GITLAB: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)https?://(?:www\.)?([a-z0-9.\-]+(?::\d+)?)/({PART}(?:/{PART})*?)/({PART})/(?:-/)?merge_requests/(\d+)")).unwrap()
+});
 
 impl PrLink {
     pub fn is_cloud(&self) -> bool {
@@ -60,6 +66,9 @@ impl PrLink {
     pub fn url(&self) -> String {
         if self.service == Service::Github {
             return format!("https://{}/{}/{}/pull/{}", self.host, self.project, self.slug, self.number);
+        }
+        if self.service == Service::Gitlab {
+            return format!("https://{}/{}/{}/-/merge_requests/{}", self.host, self.project, self.slug, self.number);
         }
         if self.is_cloud() {
             return format!("https://bitbucket.org/{}/{}/pull-requests/{}", self.project, self.slug, self.number);
@@ -115,6 +124,21 @@ impl PrLink {
                 number,
             }));
         }
+        for c in GITLAB.captures_iter(text) {
+            let Ok(number) = c[4].parse() else { continue };
+            // An address of the API, or of something that isn't in a project.
+            if &c[3] == "-" || c[2].to_lowercase().starts_with("api/v") {
+                continue;
+            }
+            hits.push((c.get(0).unwrap().start(), PrLink {
+                service: Service::Gitlab,
+                host: c[1].to_lowercase(),
+                context_path: String::new(),
+                project: c[2].into(),
+                slug: c[3].into(),
+                number,
+            }));
+        }
         hits.sort_by_key(|(at, _)| *at);
         let mut seen = HashSet::new();
         hits.into_iter().map(|(_, l)| l).filter(|l| seen.insert(l.key())).collect()
@@ -133,8 +157,10 @@ https://bitbucket.org/acme/payments-api/pull-requests/12/diff#comment-1 (same on
 https://git.corp.io/projects/OPS/repos/deploy-config/pull-requests/7/overview, also
 https://git.corp.io:8443/bitbucket/users/sam/repos/scratch/pull-requests/3.
 and [GitHub](https://www.github.com/Acme/web.app/pull/45/files#diff-1), https://ghe.corp.io/platform/infra/pull/6.
+On GitLab: https://gitlab.com/Acme/web/-/merge_requests/8/diffs#note_1, https://git.corp.io/ops/tools/deploy/merge_requests/9 (an old one)
 Not one: https://bitbucket.org/acme/payments-api/src/main/ https://github.com/a/b/pull/new/fix https://github.com/a/b/issues/3
 https://patch-diff.githubusercontent.com/raw/a/b/pull/3.diff
+https://gitlab.com/acme/web/-/merge_requests/new https://gitlab.com/groups/acme/-/merge_requests https://gitlab.com/api/v4/projects/1/merge_requests/2
 "#;
         let found = PrLink::find(text);
         assert_eq!(found.iter().map(PrLink::url).collect::<Vec<_>>(), [
@@ -143,11 +169,14 @@ https://patch-diff.githubusercontent.com/raw/a/b/pull/3.diff
             "https://git.corp.io:8443/bitbucket/users/sam/repos/scratch/pull-requests/3",
             "https://github.com/Acme/web.app/pull/45",
             "https://ghe.corp.io/platform/infra/pull/6",
+            "https://gitlab.com/Acme/web/-/merge_requests/8",
+            "https://git.corp.io/ops/tools/deploy/-/merge_requests/9",
         ]);
         use Service::*;
-        assert_eq!(found.iter().map(|l| l.service).collect::<Vec<_>>(), [Bitbucket, Bitbucket, Bitbucket, Github, Github]);
+        assert_eq!(found.iter().map(|l| l.service).collect::<Vec<_>>(), [Bitbucket, Bitbucket, Bitbucket, Github, Github, Gitlab, Gitlab]);
         assert_eq!(found[3].key(), "github.com/acme/web.app/pull/45", "one key however it is written");
         assert_eq!(found[2].project, "~sam", "personal repo");
+        assert_eq!((found[6].project.as_str(), found[6].slug.as_str()), ("ops/tools", "deploy"), "subgroups");
         for l in &found {
             assert_eq!(PrLink::find(&l.url()), [l.clone()], "links survive a round trip");
         }

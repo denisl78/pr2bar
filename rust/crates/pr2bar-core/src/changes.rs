@@ -20,13 +20,17 @@ pub struct ChangeEvent {
 pub fn event(pr: &TrackedPr, new: &Snapshot) -> Option<ChangeEvent> {
     let old = pr.snapshot.as_ref()?; // first check: nothing to compare with
     let before = pr.baseline.unwrap_or(old.status);
-    let failed = if pr.service() == Service::Github { "Checks failed" } else { "Build failed" };
+    let failed = match pr.service() {
+        Service::Github => "Checks failed",
+        Service::Gitlab => "Pipeline failed",
+        Service::Bitbucket => "Build failed",
+    };
     let mut headline: Option<String> = None;
 
     if new.status != before {
         headline = match new.status {
             Status::Merged => Some("Merged".into()),
-            Status::Declined => Some(if pr.service() == Service::Github { "Closed" } else { "Declined" }.into()),
+            Status::Declined => Some(if pr.service() == Service::Bitbucket { "Declined" } else { "Closed" }.into()),
             Status::Ready => Some("Ready to merge".into()),
             Status::Conflict => Some("Merge conflict".into()),
             Status::Blocked => Some(

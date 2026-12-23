@@ -443,6 +443,143 @@ fn summary(runs: &[&Run], label: &str) -> Check {
     }
 }
 
+// GitLab
+
+/// GitLab hasn't worked out yet whether it can be merged.
+pub fn gitlab_undecided(mr: &Value) -> bool {
+    matches!(gitlab_verdict(mr), "unchecked" | "checking" | "preparing" | "approvals_syncing")
+}
+
+/// `detailed_merge_status`, or its older and coarser form from servers before GitLab 15.6.
+fn gitlab_verdict(mr: &Value) -> &str {
+    s(&mr["detailed_merge_status"]).unwrap_or(match s(&mr["merge_status"]) {
+        Some("can_be_merged") => "mergeable",
+        Some("cannot_be_merged") => "conflict",
+        _ => "unchecked",
+    })
+}
+
+/// `approvals` and `reviewers` are None when GitLab did not answer those requests.
+pub fn gitlab(mr: &Value, approvals: Option<&Value>, reviewers: Option<&Value>) -> Snapshot {
+    let target = text(&mr["target_branch"], "?");
+    // GitLab's verdict decides, but it names only the first reason. The rest comes from the other fields.
+    let verdict = gitlab_verdict(mr);
+    let closed_to_merge = verdict != "mergeable";
+    let person = |v: &Value| text(&v["user"]["name"], "Someone");
+    let approved: Vec<String> = approvals.map(|a| arr(&a["approved_by"]).iter().map(person).collect()).unwrap_or_default();
+    let changes: Vec<String> = reviewers
+        .map(|r| arr(r).iter().filter(|r| s(&r["state"]) == Some("requested_changes")).map(person).collect())
+        .unwrap_or_default();
+    let context = Context { target: target.clone(), builds: Builds::default(), tasks: 0, approved: approved.clone(), changes: changes.clone() };
+
+    let conflict = verdict == "conflict" || mr["has_conflicts"].as_bool() == Some(true);
+    let git_unknown = !conflict && gitlab_undecided(mr);
+    let mut checks = vec![check(
+        "Conflicts",
+        if conflict { CheckState::Fail } else if git_unknown { CheckState::Unknown } else { CheckState::Pass },
+        if conflict {
+            Some(format!("Conflicts with {target}"))
+        } else if git_unknown {
+            Some("GitLab is still checking whether it can be merged".into())
+        } else {
+            None
+        },
+        conflict,
+    )];
+
+    let missing = approvals.and_then(|a| int(&a["approvals_left"])).unwrap_or(0);
+    if closed_to_merge && (missing > 0 || verdict == "not_approved") {
+        let detail = if missing > 0 { format!("Needs {} more approval{}", missing, if missing == 1 { "" } else { "s" }) } else { "Needs an approval".into() };
+        checks.push(check("Approvals", CheckState::Fail, Some(detail), true));
+    }
+    if verdict == "requested_changes" {
+        let detail = context.changes_text().unwrap_or_else(|| "Changes requested".into());
+        checks.push(check("Change requests", CheckState::Fail, Some(detail), true));
+    }
+
+    let mut builds = Builds::default();
+    let needed = matches!(verdict, "ci_must_pass" | "ci_still_running");
+    let (mut state, mut detail) = match s(&mr["head_pipeline"]["status"]) {
+        None => (CheckState::Unknown, "A pipeline has to pass"),
+        Some("success") => (CheckState::Pass, "Pipeline passed"),
+        Some("failed") => (CheckState::Fail, "Pipeline failed"),
+        Some("canceled") => (CheckState::Fail, "Pipeline was canceled"),
+        Some("skipped") => (CheckState::Skipped, "Pipeline was skipped"),
+        Some("manual") => (CheckState::Pending, "Pipeline waits for a manual job"),
+        Some(_) => (CheckState::Pending, "Pipeline is running"),
+    };
+    match state {
+        CheckState::Pass => builds.passed = 1,
+        CheckState::Fail => builds.failed = 1,
+        CheckState::Pending => builds.running = 1,
+        _ => {}
+    }
+    if verdict == "ci_still_running" && state != CheckState::Pending {
+        (state, detail) = (CheckState::Pending, "Pipeline is running");
+    } else if verdict == "ci_must_pass" && matches!(state, CheckState::Pass | CheckState::Skipped | CheckState::Unknown) {
+        (state, detail) = (CheckState::Fail, "A pipeline has to pass"); // the one shown isn't the one GitLab needs
+    }
+    if state != CheckState::Unknown {
+        checks.push(check("Pipeline", state, Some(detail.into()), needed));
+    }
+
+    // False only when the project asks for every thread to be resolved.
+    if verdict == "discussions_not_resolved" || mr["blocking_discussions_resolved"].as_bool() == Some(false) {
+        checks.push(check("Threads", CheckState::Fail, Some("Unresolved threads".into()), closed_to_merge));
+    }
+    let rule = match verdict {
+        "need_rebase" => Some(("Up to date", format!("Behind {target}, needs a rebase"))),
+        "merge_request_blocked" => Some(("Dependencies", "Another merge request has to be merged first".into())),
+        "status_checks_must_pass" => Some(("Status checks", "External status checks have to pass".into())),
+        "jira_association_missing" => Some(("Jira issue", "No Jira issue in the title or description".into())),
+        "security_policy_violations" => Some(("Security policies", "Doesn't meet a security policy".into())),
+        "security_policy_pipeline_check" => Some(("Security policies", "Every pipeline has to pass for a security policy".into())),
+        "locked_paths" | "locked_lfs_files" => Some(("Locked files", "Changes files that somebody locked".into())),
+        "merge_time" => Some(("Merge time", "Scheduled to be merged later".into())),
+        "title_regex" => Some(("Title", "The title doesn't follow the project's rule".into())),
+        "commits_status" => Some(("Commits", "The source branch is gone or has no commits".into())),
+        "mergeable" | "conflict" | "not_approved" | "requested_changes" | "ci_must_pass" | "ci_still_running" | "discussions_not_resolved"
+        | "draft_status" | "not_open" => None,
+        _ if git_unknown => None,
+        // From a newer GitLab: its own word for it is better than nothing.
+        other => Some(("Project rules", format!("Blocked by GitLab: {}", other.replace('_', " ")))),
+    };
+    if let Some((label, detail)) = rule {
+        checks.push(check(label, CheckState::Fail, Some(detail), true));
+    }
+    if mr["merge_when_pipeline_succeeds"].as_bool() == Some(true) {
+        checks.push(check("Auto-merge", CheckState::Pass, Some("Merges by itself when everything passes".into()), false));
+    }
+    checks.extend(context.extra_checks(&checks));
+    let no_permission = mr["user"]["can_merge"].as_bool() == Some(false);
+    if no_permission {
+        checks.push(check("Your merge permission", CheckState::Fail, Some("Someone who can merge into this branch has to do it".into()), false));
+    }
+
+    let draft = mr["draft"].as_bool().or(mr["work_in_progress"].as_bool()).unwrap_or(false) || verdict == "draft_status";
+    let (status, summary) = match s(&mr["state"]).unwrap_or("") {
+        "merged" => (Status::Merged, format!("Merged into {target}")),
+        "closed" => (Status::Declined, "Closed".into()),
+        "locked" => (Status::Running, "Being merged".into()),
+        _ => open(&checks, draft, conflict, false, !git_unknown, no_permission),
+    };
+    Snapshot {
+        title: text(&mr["title"], "Untitled"),
+        author: text(&mr["author"]["name"], ""),
+        source_branch: text(&mr["source_branch"], "?"),
+        target_branch: target,
+        status,
+        summary,
+        checks: if status.is_final() { vec![] } else { checks },
+        builds,
+        approved_by: approved,
+        changes_requested_by: changes,
+        fetched_at: now(),
+        head: s(&mr["sha"]).map(str::to_string),
+        merge_method: (mr["squash_on_merge"].as_bool() == Some(true)).then(|| "squash".into()),
+    }
+}
+
 // Shared
 
 struct Context {

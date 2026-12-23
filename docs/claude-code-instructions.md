@@ -21,13 +21,13 @@ Check it with `claude mcp list`.
 Copy this into `~/.claude/CLAUDE.md`, which Claude Code reads in every project. It works for other agents too, in their
 own instructions file.
 
-If you added them before version 1.7, replace the line that says only Bitbucket is supported.
+If you added them before version 1.8.2, replace the line that says which services are supported.
 
 ```markdown
 ## pr2bar
 
 I follow my pull requests in a menu bar app, through the `pr2bar` MCP server.
-It supports Bitbucket and GitHub pull requests. Skip it for other services.
+It supports Bitbucket and GitHub pull requests, and GitLab merge requests. Skip it for other services.
 Keep it up to date without asking me.
 
 **When you create a PR:** right after it is created, call `add_prs` with its full link.

@@ -78,7 +78,7 @@ impl McpServer {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "pr2bar", "title": "pr2bar", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Bitbucket and GitHub are supported. After opening a pull request for the user, offer to add it with add_prs.",
+                    "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Bitbucket, GitHub and GitLab (merge requests) are supported. After opening a pull request for the user, offer to add it with add_prs.",
                 }))
             }
             "ping" => ok(json!({})),
@@ -132,7 +132,7 @@ impl McpServer {
         if found.is_empty() {
             let bad = bad.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
             return fail(format!(
-                "None of these is a pull request link pr2bar supports: {bad}. Expected https://github.com/<owner>/<repo>/pull/<number> or https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>, or the same kind of link on a company's own server."
+                "None of these is a pull request link pr2bar supports: {bad}. Expected https://github.com/<owner>/<repo>/pull/<number>, https://bitbucket.org/<workspace>/<repo>/pull-requests/<number> or https://gitlab.com/<group>/<project>/-/merge_requests/<number>, or the same kind of link on a company's own server."
             ));
         }
         let result = self.store.edit(|state| {
@@ -433,8 +433,8 @@ pub fn tools() -> Vec<Value> {
                     "status": {"type": "string", "enum": ["ready", "running", "blocked", "conflict", "draft", "merged", "declined", "unknown"],
                                "description": "Only this status."}}), &[], true, false),
         tool("add_prs", "Add pull requests",
-             "Track one or more Bitbucket or GitHub pull requests, optionally in a group. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
-             json!({"links": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Bitbucket or GitHub pull request links, also from a company's own server."},
+             "Track one or more Bitbucket or GitHub pull requests or GitLab merge requests, optionally in a group. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
+             json!({"links": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Bitbucket, GitHub or GitLab pull request links, also from a company's own server."},
                     "group": text("Name of the group or piece of work, e.g. \"Checkout redesign\".")}), &["links"], false, false),
         tool("link_session", "Link to this session",
              "Connect tracked pull requests to this coding session, so the user can open it from the app. add_prs already does this for new ones; use this only for pull requests that were tracked before, when this session is the one that works on them.",
@@ -443,7 +443,7 @@ pub fn tools() -> Vec<Value> {
              "Say that one tracked pull request must be merged after another, also across repos and groups. Until the other is merged, the app shows it as waiting and offers no Merge button. Leave after empty to undo it. This never merges anything.",
              json!({"link": text("The pull request that has to wait."), "after": text("The pull request to merge first, or empty for no order.")}),
              &["link", "after"], false, false),
-        tool("remove_prs", "Remove pull requests", "Stop tracking pull requests. Nothing changes in Bitbucket or GitHub.",
+        tool("remove_prs", "Remove pull requests", "Stop tracking pull requests. Nothing changes in Bitbucket, GitHub or GitLab.",
              json!({"links": links}), &["links"], false, true),
         tool("move_prs", "Move pull requests", "Move tracked pull requests to a group, created if needed. Leave group empty to ungroup them.",
              json!({"links": links, "group": text("Target group name, or empty for no group.")}), &["links", "group"], false, false),

@@ -47,11 +47,11 @@ impl Refresher {
 
     /// Bitbucket Cloud allows roughly 1,000 requests an hour and a check costs three per open pull request.
     /// GitHub allows 5,000 and a check costs one or two. Long lists are checked a little less often, which
-    /// stays under 600 an hour for Bitbucket and 2,000 for GitHub.
+    /// stays under 600 an hour for Bitbucket and 2,000 for GitHub. GitLab allows 2,000 a minute, so it needs no care.
     pub fn interval(state: &AppState) -> f64 {
         let open: Vec<&TrackedPr> = state.prs.iter().filter(|p| !p.is_settled()).collect();
-        let github = open.iter().filter(|p| p.service() == Service::Github).count() as f64;
-        let bitbucket = open.len() as f64 - github;
+        let count = |service: Service| open.iter().filter(|p| p.service() == service).count() as f64;
+        let (github, bitbucket) = (count(Service::Github), count(Service::Bitbucket));
         (state.settings.interval_seconds as f64).max(bitbucket * 3.0 * 3600.0 / 600.0).max(github * 2.0 * 3600.0 / 2000.0)
     }
 

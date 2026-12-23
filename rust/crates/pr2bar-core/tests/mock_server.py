@@ -1,4 +1,4 @@
-"""A pretend Bitbucket (Cloud and Data Center) and GitHub for the tests. POST /set changes what it answers."""
+"""A pretend Bitbucket (Cloud and Data Center), GitHub and GitLab for the tests. POST /set changes what it answers."""
 import json, sys, base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 CLOUD = "Basic " + base64.b64encode(b"me@example.com:good").decode()
@@ -24,9 +24,13 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/set":
             n = int(self.headers.get("Content-Length") or 0)
-            want = "Bearer dc" if self.path.startswith("/rest/") else "Bearer gh" if self.path == "/graphql" or self.path.startswith("/repos/") else CLOUD
+            want = "Bearer dc" if self.path.startswith("/rest/") else "Bearer gl" if self.path.startswith("/api/") else "Bearer gh" if self.path == "/graphql" or self.path.startswith("/repos/") else CLOUD
             if self.headers.get("Authorization") != want: return self.out(401, {})
             if self.path == "/graphql": return self.graphql(json.loads(self.rfile.read(n)))
+            if self.path == "/api/graphql":
+                R["gitlab asked"] = json.loads(self.rfile.read(n))["query"]
+                r = R.get("GitLab search", {"_code": 500})
+                return self.out(r.get("_code", 200), {k: x for k, x in r.items() if k[0] != "_"})
             R.setdefault("merges", []).append([self.path, self.rfile.read(n).decode()])
             r = R.get("POST " + self.path.split("?")[0], {"_code": 404})
             R.update(r.get("_then", {}))
@@ -36,11 +40,12 @@ class H(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p == "/evil": R["evil_auth"] = self.headers.get("Authorization"); return self.out(200, {"state": "OPEN"})
         if p == "/dump": return self.out(200, R)
-        want = "Bearer dc" if p.startswith("/rest/") else CLOUD
+        want = "Bearer dc" if p.startswith("/rest/") else "Bearer gl" if p.startswith("/api/") else CLOUD
         if self.headers.get("Authorization") != want: return self.out(401, {})
         if "?" in self.path: R["query " + p] = self.path.split("?", 1)[1]
         r = R.get(self.path, R.get(p))
         if r is None: return self.out(404, {})
+        if isinstance(r, list) and r and isinstance(r[0], dict) and "_next" in r[0]: r = r.pop(0) if len(r) > 1 else r[0]
         if isinstance(r, dict) and "_code" in r: return self.out(r["_code"], {}, r.get("_headers", {}))
         self.out(200, r)
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

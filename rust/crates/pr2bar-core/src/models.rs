@@ -106,7 +106,7 @@ impl Builds {
     }
 }
 
-/// What Bitbucket or GitHub said about a pull request the last time it was checked.
+/// What the service said about a pull request the last time it was checked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -124,7 +124,7 @@ pub struct Snapshot {
     /// The newest commit, so a merge never includes code the user hasn't seen the status of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    /// GitHub only: how the Merge button merges it: "merge", "squash", "rebase" or "queue".
+    /// GitHub and GitLab: how the Merge button merges it: "merge", "squash", "rebase" or "queue".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_method: Option<String>,
 }
@@ -170,10 +170,10 @@ impl TrackedPr {
         self.snapshot.as_ref().map(|s| s.status)
     }
 
-    /// Nothing more can happen to it, so it isn't checked again. A closed pull request on GitHub can be reopened.
+    /// Nothing more can happen to it, so it isn't checked again. Closed ones on GitHub and GitLab can be reopened.
     pub fn is_settled(&self) -> bool {
         match self.status() {
-            Some(s) if s.is_final() => s == Status::Merged || self.service() != Service::Github,
+            Some(s) if s.is_final() => s == Status::Merged || self.service() == Service::Bitbucket,
             _ => false,
         }
     }
@@ -380,13 +380,13 @@ impl AppState {
         Some(id)
     }
 
-    /// Accepts a link, "repo#12", or "workspace/repo#12".
+    /// Accepts a link, "repo#12", "workspace/repo#12", or GitLab's "repo!12".
     pub fn keys_matching(&self, reference: &str) -> Vec<String> {
         let links = PrLink::find(reference);
         if !links.is_empty() {
             return links.iter().map(PrLink::key).filter(|k| self.prs.iter().any(|p| &p.key == k)).collect();
         }
-        let r = reference.trim().to_lowercase();
+        let r = reference.trim().to_lowercase().replacen('!', "#", 1);
         self.prs
             .iter()
             .filter(|p| {
@@ -429,6 +429,7 @@ mod tests {
         s.add(&PrLink::find("https://bitbucket.org/acme/api/pull-requests/1"), Some(&id), None);
         assert_eq!(s.keys_matching("api#1"), ["bitbucket.org/acme/api/pull-requests/1"]);
         assert_eq!(s.keys_matching("acme/api#1").len(), 1);
+        assert_eq!(s.keys_matching("api!1").len(), 1, "as GitLab writes it");
         assert!(s.keys_matching("api#2").is_empty());
         let removed = s.remove_group(&id, false);
         assert!(s.prs.is_empty() && s.groups.is_empty());

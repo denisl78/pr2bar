@@ -1,5 +1,5 @@
 //! The part of pr2bar that every front end shares: the list on disk, pull request links,
-//! coding agent sessions, the MCP server, and the Bitbucket and GitHub clients.
+//! coding agent sessions, the MCP server, and the Bitbucket, GitHub and GitLab clients.
 
 mod bitbucket;
 pub mod changes;
@@ -8,6 +8,7 @@ pub mod config_text;
 pub mod agent_setup;
 pub mod discovery;
 mod github;
+mod gitlab;
 pub mod json;
 pub mod link;
 pub mod mcp;
