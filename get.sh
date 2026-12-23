@@ -29,7 +29,7 @@ main() {
   echo "Downloading pr2bar ${tag#v}..."
   curl -fsSL "$REPO/archive/refs/tags/$tag.tar.gz" -o "$dir/pr2bar.tar.gz" || { echo "Couldn't download pr2bar $tag."; exit 1; }
   mkdir "$dir/source"
-  tar -xzf "$dir/pr2bar.tar.gz" -C "$dir/source" --strip-components 1
+  LC_ALL=C tar -xzf "$dir/pr2bar.tar.gz" -C "$dir/source" --strip-components 1
   # On a failure the folder stays, so build.log can be read.
   bash "$dir/source/install.sh" || exit 1
   rm -rf "$dir"

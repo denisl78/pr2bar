@@ -9,7 +9,10 @@ if [ ! -d "$APP" ] && [ -d /Applications/pr2bar.app ] && [ -w /Applications/pr2b
 OLD="$HOME/Applications/PR Tracker.app"   # the app's name before version 1.3
 quit_app() {
   # Only the app itself. The MCP servers that agents started keep running.
-  pkill -f '/pr2bar.app/Contents/MacOS/pr2bar$' 2>/dev/null && sleep 1
+  # -a, because during an update from the app it is the app that runs this script, and pkill skips those by default.
+  local app='/pr2bar.app/Contents/MacOS/pr2bar$' i
+  pkill -a -f "$app" 2>/dev/null
+  for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -a -f "$app" >/dev/null 2>&1 || break; sleep 0.5; done
   pkill -f 'PR Tracker.app/Contents/MacOS/PRTracker$' 2>/dev/null && sleep 1
   return 0
 }
@@ -40,7 +43,6 @@ cp Resources/popover.html Resources/agent-instructions.md Resources/AppIcon.icns
 /usr/libexec/PlistBuddy -c "Add :BuiltOnThisMac bool true" "$NEW/Contents/Info.plist" >> build.log 2>&1
 if ! codesign --force --sign - "$NEW" >> build.log 2>&1; then echo "Signing failed, see build.log"; exit 1; fi
 
-quit_app
 rm -rf "$APP"
 mv "$NEW" "$APP"
 if [ -d "$OLD" ] && grep -q prtracker "$OLD/Contents/Info.plist"; then
@@ -48,5 +50,10 @@ if [ -d "$OLD" ] && grep -q prtracker "$OLD/Contents/Info.plist"; then
   echo "Removed the old $OLD. Your list and tokens move to pr2bar." | tee -a build.log
 fi
 echo "Installed $APP" | tee -a build.log
-open "$APP"
+# In a process group of its own, so that it also finishes when quitting the app ends this script.
+restart() { quit_app; open "$APP"; }
+set -m
+restart < /dev/null &
+set +m
+wait $!
 echo "pr2bar is in your menu bar."

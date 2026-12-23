@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test
         run: bash Tests/run.sh
+      - name: Test an update from the app
+        run: bash Tests/update.sh
       - name: Make the disk image
         run: bash make-dmg.sh || { cat dmg.log; exit 1; }
       - name: Show build details
