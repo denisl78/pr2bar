@@ -1,32 +1,212 @@
-//! The Bitbucket and GitHub clients. Not ported yet: the Swift app still does every check.
-//!
-//! To port, from `Sources/Core`: `PRClient.swift` (HTTP, retries), `BitbucketClient.swift`, `GitHubClient.swift`,
-//! `StatusMapper.swift` (service answers to a `Snapshot`), `Refresher.swift`, `Discovery.swift`, `Changes.swift`.
-//! `Tests/mock_server.py` stands in for both services, so the Swift tests can be ported unchanged.
+//! Access to Bitbucket and GitHub. Everything is a read, except `merge`, which runs only after the user confirms it.
+//! What each service needs is in bitbucket.rs and github.rs.
 
-use crate::link::PrLink;
+use crate::link::{PrLink, Service};
 use crate::models::Snapshot;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use reqwest::blocking::{Client as Http, RequestBuilder, Response};
+use reqwest::header::HeaderMap;
+use reqwest::redirect::Policy;
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::Duration;
 
-/// A token for one server. Bitbucket Cloud also needs the Atlassian email.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A token for one server.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Credential {
+    /// Atlassian account email for Bitbucket Cloud; empty for every other kind of token.
     pub email: String,
     pub token: String,
 }
 
-/// What Bitbucket and GitHub each have to provide.
-pub trait PrService {
-    /// The current state of one pull request.
-    fn snapshot(&self, link: &PrLink) -> Result<Snapshot, ClientError>;
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServiceError {
+    NoCredential(String),
+    BadCredential,
+    NoAccess,
+    NotFound,
+    /// Seconds to wait.
+    RateLimited(f64),
+    Offline,
+    Server(u16),
+    BadAnswer,
+    MissingScope,
+    NeedsSso,
+    NeedsUserScope,
+    MergeNeedsScope,
+    MergeRefused(String),
+    MergeUnclear,
 }
 
-#[derive(Debug)]
-pub enum ClientError {
-    /// No token for this server.
-    NotConnected(String),
-    /// The token was refused or lacks a permission.
-    Unauthorized(String),
-    NotFound,
-    /// Network trouble or an answer that couldn't be read.
-    Other(String),
+impl ServiceError {
+    pub fn message(&self, service: Service) -> String {
+        let name = service.name();
+        match self {
+            Self::NoCredential(host) => format!("Add a token for {host}"),
+            Self::BadCredential => format!("{name} rejected the token"),
+            Self::NoAccess => "The token has no access to this pull request".into(),
+            Self::NotFound => "Not found, or the token can't see it".into(),
+            Self::RateLimited(_) => format!("{name}'s request limit was reached"),
+            Self::Offline => format!("Can't reach {name}"),
+            Self::Server(code) => format!("{name} answered with error {code}"),
+            Self::BadAnswer => format!("{name} sent an unexpected answer"),
+            Self::MissingScope => "This token is missing the repo scope".into(),
+            Self::NeedsUserScope => "To find your pull requests, the token also needs read:user:bitbucket".into(),
+            Self::NeedsSso => "Authorize the token for this organization in GitHub's token settings (Configure SSO)".into(),
+            Self::MergeNeedsScope => format!(
+                "This token can't merge. It needs {}",
+                if service == Service::Github { "the repo scope" } else { "write:pullrequest:bitbucket" }
+            ),
+            Self::MergeRefused(reason) => format!("{name} didn't merge it: {reason}"),
+            Self::MergeUnclear => format!("{name} didn't confirm the merge. Check the pull request before trying again"),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, ServiceError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeAnswer {
+    Merged,
+    /// The service took it on, in a merge queue or in the background.
+    Accepted,
+}
+
+pub type Credentials = Arc<dyn Fn(&str) -> Option<Credential> + Send + Sync>;
+
+pub struct Client {
+    credential: Credentials,
+    /// Overridden only by the tests: every service is then asked at this address.
+    pub base_override: Option<String>,
+    pub retry_delay: Duration,
+    /// Reads follow a redirect on the same server only: the token must never go anywhere else.
+    reads: Http,
+    /// Changes are sent once, and never follow a redirect.
+    writes: Http,
+}
+
+/// What may stay unencoded in one part of an address.
+const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
+impl Client {
+    pub fn new(credential: Credentials) -> Client {
+        Self::with(credential, None, Duration::from_millis(2500))
+    }
+
+    pub fn with(credential: Credentials, base_override: Option<String>, retry_delay: Duration) -> Client {
+        let same_server = Policy::custom(|attempt| {
+            let first = &attempt.previous()[0];
+            let same = attempt.url().host_str() == first.host_str()
+                && attempt.url().scheme() == first.scheme()
+                && attempt.url().port_or_known_default() == first.port_or_known_default();
+            if same && attempt.previous().len() < 5 { attempt.follow() } else { attempt.stop() }
+        });
+        let build = |policy| {
+            Http::builder()
+                .redirect(policy)
+                .timeout(Duration::from_secs(25))
+                .user_agent(concat!("pr2bar/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .expect("an HTTP client")
+        };
+        Client { credential, base_override, retry_delay, reads: build(same_server), writes: build(Policy::none()) }
+    }
+
+    // What the app asks for
+
+    pub fn snapshot(&self, link: &PrLink) -> Result<Snapshot> {
+        match link.service {
+            Service::Github => self.github_snapshot(link),
+            Service::Bitbucket if link.is_cloud() => self.cloud(link),
+            Service::Bitbucket => self.server(link),
+        }
+    }
+
+    /// Sent once and never retried. `head` is the commit the user confirmed.
+    pub fn merge(&self, link: &PrLink, head: Option<&str>) -> Result<MergeAnswer> {
+        match link.service {
+            Service::Github => self.github_merge(link, head),
+            Service::Bitbucket => self.bitbucket_merge(link),
+        }
+    }
+
+    /// Tries a token. None means it works.
+    pub fn verify(&self, service: Service, host: &str, context_path: &str, credential: &Credential) -> Option<ServiceError> {
+        let result = match service {
+            Service::Github => self.github_verify(host, credential),
+            Service::Bitbucket => self.bitbucket_verify(host, context_path, credential),
+        };
+        result.err()
+    }
+
+    // Requests
+
+    pub(crate) fn escape(&self, s: &str) -> String {
+        let plain = percent_decode_str(s).decode_utf8().map(|c| c.into_owned()).unwrap_or_else(|_| s.to_string());
+        utf8_percent_encode(&plain, PATH_PART).to_string()
+    }
+
+    pub(crate) fn credentials(&self, host: &str) -> Result<Credential> {
+        (self.credential)(host).ok_or_else(|| ServiceError::NoCredential(host.to_string()))
+    }
+
+    pub(crate) fn authorized(&self, request: RequestBuilder, cred: &Credential) -> RequestBuilder {
+        let request = request.header("Accept", "application/json");
+        if cred.email.is_empty() { request.bearer_auth(&cred.token) } else { request.basic_auth(&cred.email, Some(&cred.token)) }
+    }
+
+    pub(crate) fn write(&self) -> &Http {
+        &self.writes
+    }
+
+    pub(crate) fn get(&self, url: &str, host: &str, given: Option<&Credential>) -> Result<Value> {
+        let cred = match given {
+            Some(c) => c.clone(),
+            None => self.credentials(host)?,
+        };
+        let response = self.authorized(self.reads.get(url), &cred).send().map_err(|_| ServiceError::Offline)?;
+        let status = response.status().as_u16();
+        match status {
+            200..=299 => {
+                let json: Value = response.json().map_err(|_| ServiceError::BadAnswer)?;
+                if json.is_null() { Err(ServiceError::BadAnswer) } else { Ok(json) }
+            }
+            401 => Err(ServiceError::BadCredential),
+            403 => Err(ServiceError::NoAccess),
+            404 | 410 => Err(ServiceError::NotFound),
+            429 => {
+                let wait = header_f64(response.headers(), "Retry-After").unwrap_or(600.0);
+                Err(ServiceError::RateLimited(wait.max(60.0)))
+            }
+            _ => Err(ServiceError::Server(status)),
+        }
+    }
+
+    /// For extra details: a refusal gives None, but a bad token, rate limit or lost network still counts as a failure.
+    pub(crate) fn optional(&self, url: &str, host: &str) -> Result<Option<Value>> {
+        match self.get(url, host, None) {
+            Ok(v) => Ok(Some(v)),
+            Err(ServiceError::NoAccess | ServiceError::NotFound | ServiceError::Server(_) | ServiceError::BadAnswer) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+pub(crate) fn header_f64(headers: &HeaderMap, name: &str) -> Option<f64> {
+    headers.get(name)?.to_str().ok()?.trim().parse().ok()
+}
+
+pub(crate) struct Answer {
+    pub code: u16,
+    pub headers: HeaderMap,
+    /// `Null` if the body wasn't JSON.
+    pub json: Value,
+    pub text: String,
+}
+
+pub(crate) fn read_answer(response: Response) -> Answer {
+    let code = response.status().as_u16();
+    let headers = response.headers().clone();
+    let text = response.text().unwrap_or_default();
+    Answer { code, headers, json: serde_json::from_str(&text).unwrap_or(Value::Null), text }
 }

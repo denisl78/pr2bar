@@ -1,0 +1,641 @@
+//! The Swift app's tests of checking, notifying and merging, against the same pretend Bitbucket and GitHub
+//! (`Tests/mock_server.py`). One test, in order, like the original: each part builds on the one before.
+
+use pr2bar_core::changes::ChangeEvent;
+use pr2bar_core::client::{Client, Credential};
+use pr2bar_core::refresher::{MergeOutcome, Refresher};
+use pr2bar_core::{AppState, Builds, PrLink, Service, Snapshot, Status, Store, TrackedPr};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::net::TcpStream;
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct Mock {
+    base: String,
+    process: Child,
+    http: reqwest::blocking::Client,
+}
+
+impl Mock {
+    fn start() -> Mock {
+        let port = 20000 + (std::process::id() % 20000) as u16;
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Tests/mock_server.py");
+        let process = Command::new("python3").arg(script).arg(port.to_string()).spawn().expect("python3");
+        for _ in 0..50 {
+            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Mock { base: format!("http://127.0.0.1:{port}"), process, http: reqwest::blocking::Client::new() }
+    }
+
+    fn set(&self, routes: Value) {
+        self.http.post(format!("{}/set", self.base)).body(routes.to_string()).send().unwrap();
+    }
+
+    fn dump(&self) -> Value {
+        self.http.get(format!("{}/dump", self.base)).send().unwrap().json().unwrap()
+    }
+
+    fn merges(&self) -> Vec<Value> {
+        self.dump()["merges"].as_array().cloned().unwrap_or_default()
+    }
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+    }
+}
+
+struct World {
+    mock: Mock,
+    store: Store,
+    refresher: Refresher,
+    _dir: tempfile::TempDir,
+}
+
+impl World {
+    fn pr(&self, key_end: &str) -> TrackedPr {
+        self.store.read().unwrap().prs.into_iter().find(|p| p.key.ends_with(key_end) || p.key.contains(key_end)).unwrap()
+    }
+    fn run(&self) -> Vec<ChangeEvent> {
+        self.refresher.run(&self.store, false).unwrap().events
+    }
+    fn add(&self, url: &str, group: Option<&str>) {
+        self.store
+            .edit(|s| {
+                let g = group.and_then(|g| s.group_id_named(g));
+                s.add(&PrLink::find(url), g.as_deref(), None);
+                Ok::<_, std::io::Error>(())
+            })
+            .unwrap();
+    }
+    fn edit(&self, change: impl FnOnce(&mut AppState)) {
+        self.store.edit(|s| Ok::<_, std::io::Error>(change(s))).unwrap();
+    }
+    fn merge(&self, key: &str, head: &str, target: &str) -> MergeOutcome {
+        self.refresher.merge(&self.store, key, Some(head), target).unwrap()
+    }
+}
+
+fn titles(events: &[ChangeEvent]) -> Vec<&str> {
+    events.iter().map(|e| e.title.as_str()).collect()
+}
+
+// Bitbucket Cloud answers
+const P: &str = "/2.0/repositories/acme/api/pullrequests/";
+
+fn cloud_pr(state: &str, draft: bool, tasks: i64, people: Value) -> Value {
+    json!({"title": "Fix login", "state": state, "draft": draft, "task_count": tasks, "participants": people,
+           "author": {"display_name": "Dana"}, "source": {"branch": {"name": "fix"}}, "destination": {"branch": {"name": "main"}}})
+}
+fn open_pr() -> Value {
+    cloud_pr("OPEN", false, 0, json!([]))
+}
+fn person(n: &str, approved: bool, state: Option<&str>) -> Value {
+    json!({"user": {"display_name": n}, "approved": approved, "state": state})
+}
+fn check(kind: &str, status: &str, blocking: bool, extra: Value) -> Value {
+    let mut c = json!({"type": kind, "status": status, "blocking": blocking, "required": true});
+    for (k, v) in extra.as_object().unwrap() {
+        c[k] = v.clone();
+    }
+    c
+}
+fn clean() -> Value {
+    check("git_mergeability_check", "PASSED", false, json!({"reason": "clean"}))
+}
+fn std_check(kind: &str, status: &str, need: Value, have: Value) -> Value {
+    check("standard_merge_check", status, status != "PASSED", json!({"check": {"kind": kind, "requirement": need, "observed": have}}))
+}
+fn builds(states: &[&str]) -> Value {
+    json!({"values": states.iter().map(|s| json!({"state": s})).collect::<Vec<_>>()})
+}
+
+// GitHub answers
+fn run(name: &str, result: Option<&str>, required: bool, at: &str, flow: &str) -> Value {
+    json!({"__typename": "CheckRun", "name": name, "status": if result.is_none() { "IN_PROGRESS" } else { "COMPLETED" }, "conclusion": result,
+           "startedAt": at, "isRequired": required, "checkSuite": {"workflowRun": {"event": "pull_request", "workflow": {"name": flow}}}})
+}
+fn r(name: &str, result: Option<&str>) -> Value {
+    run(name, result, false, "2026-01-01T10:00:00Z", "CI")
+}
+fn required(name: &str, result: Option<&str>) -> Value {
+    run(name, result, true, "2026-01-01T10:00:00Z", "CI")
+}
+fn said(name: &str, state: &str) -> Value {
+    json!({"__typename": "StatusContext", "context": name, "contextState": state, "createdAt": "2026-01-01T10:00:00Z", "isRequired": false})
+}
+fn review(who: &str, state: &str) -> Value {
+    json!({"state": state, "author": {"login": who.to_lowercase(), "name": who}})
+}
+struct Hub {
+    pr: Value,
+    runs: Vec<Value>,
+    next: Option<&'static str>,
+    rule: Value,
+    repo: Value,
+    errors: Vec<Value>,
+}
+fn hub(verdict: &str) -> Hub {
+    Hub { pr: json!({"mergeStateStatus": verdict}), runs: vec![], next: None, rule: Value::Null, repo: json!({}), errors: vec![] }
+}
+impl Hub {
+    fn pr(mut self, fields: Value) -> Hub {
+        for (k, v) in fields.as_object().unwrap() {
+            self.pr[k] = v.clone();
+        }
+        self
+    }
+    fn runs(mut self, runs: Vec<Value>) -> Hub {
+        self.runs = runs;
+        self
+    }
+    fn rule(mut self, rule: Value) -> Hub {
+        self.rule = rule;
+        self
+    }
+    fn repo(mut self, repo: Value) -> Hub {
+        self.repo = repo;
+        self
+    }
+    fn next(mut self, cursor: &'static str) -> Hub {
+        self.next = Some(cursor);
+        self
+    }
+    fn errors(mut self, errors: Vec<Value>) -> Hub {
+        self.errors = errors;
+        self
+    }
+    fn json(self) -> Value {
+        let rollup = if self.runs.is_empty() {
+            Value::Null
+        } else {
+            json!({"contexts": {"pageInfo": {"hasNextPage": self.next.is_some(), "endCursor": self.next}, "nodes": self.runs}})
+        };
+        let mut pr = json!({"id": "PR_7", "title": "Add search", "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
+            "reviewDecision": null, "isInMergeQueue": false, "isMergeQueueEnabled": false, "headRefName": "search", "baseRefName": "main",
+            "headRefOid": "aaa", "author": {"login": "dana", "name": null}, "latestOpinionatedReviews": {"nodes": []},
+            "reviewThreads": {"nodes": []}, "baseRef": {"refUpdateRule": self.rule}, "statusCheckRollup": rollup});
+        for (k, v) in self.pr.as_object().unwrap() {
+            pr[k] = v.clone();
+        }
+        let mut repo = json!({"nameWithOwner": "acme/web", "viewerPermission": "WRITE", "viewerDefaultMergeMethod": "SQUASH",
+            "mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": false});
+        for (k, v) in self.repo.as_object().unwrap() {
+            repo[k] = v.clone();
+        }
+        repo["pullRequest"] = pr;
+        let mut out = json!({"data": {"repository": repo}});
+        if !self.errors.is_empty() {
+            out["errors"] = self.errors.into();
+        }
+        out
+    }
+}
+
+#[test]
+fn checking_notifying_and_merging() {
+    let mock = Mock::start();
+    let dir = tempfile::tempdir().unwrap();
+    let creds: HashMap<String, Credential> = [
+        ("bitbucket.org", "me@example.com", "good"),
+        ("git.corp.io", "", "dc"),
+        ("github.com", "", "gh"),
+        ("ghe.corp.io", "", "gh"),
+    ]
+    .into_iter()
+    .map(|(h, e, t)| (h.to_string(), Credential { email: e.into(), token: t.into() }))
+    .collect();
+    let lookup = creds.clone();
+    let client = Client::with(Arc::new(move |h: &str| lookup.get(h).cloned()), Some(mock.base.clone()), Duration::ZERO);
+    let w = World { store: Store::open(dir.path()).unwrap(), refresher: Refresher::new(client), mock, _dir: dir };
+
+    // Cloud
+    w.add("https://bitbucket.org/acme/api/pull-requests/1", Some("Login"));
+    let step = |pr: Value, checks: Option<Vec<Value>>, b: Value| -> (Snapshot, Vec<ChangeEvent>) {
+        let checks = checks.map(|c| json!({"values": c})).unwrap_or(json!({"_code": 403}));
+        w.mock.set(json!({format!("{P}1"): pr, format!("{P}1/mergeability/checks"): checks, format!("{P}1/statuses"): b}));
+        let events = w.run();
+        (w.pr("api/pull-requests/1").snapshot.unwrap(), events)
+    };
+    let none = || json!({"values": []});
+
+    let (s, e) = step(open_pr(), Some(vec![clean(), std_check("minimum_approvals", "FAILED", json!(2), json!(0))]), builds(&["INPROGRESS"]));
+    assert_eq!(s.status, Status::Blocked, "needs approvals");
+    assert_eq!(s.summary, "Needs 2 more approvals");
+    assert!(e.is_empty(), "no notification for the first check");
+
+    let lee = json!([person("Lee", true, None)]);
+    let (s, e) = step(
+        cloud_pr("OPEN", false, 0, lee.clone()),
+        Some(vec![clean(), std_check("minimum_approvals", "FAILED", json!({"count": 2}), json!({"count": 1}))]),
+        none(),
+    );
+    assert_eq!(s.summary, "Needs 1 more approval", "counts inside objects");
+    assert_eq!(titles(&e), ["Approved by Lee"]);
+
+    let (s, e) = step(
+        cloud_pr("OPEN", false, 0, lee),
+        Some(vec![
+            clean(),
+            std_check("minimum_approvals", "PASSED", json!(1), json!(1)),
+            check("standard_merge_check", "PENDING", true, json!({"check": {"kind": "minimum_successful_builds"}})),
+        ]),
+        builds(&["INPROGRESS", "SUCCESSFUL"]),
+    );
+    assert_eq!((s.status, s.summary.as_str()), (Status::Running, "1 build running"));
+    assert!(e.is_empty(), "running is quiet");
+
+    let ready = || {
+        vec![
+            check("pullrequest_state_check", "PASSED", false, json!({"state": "OPEN"})),
+            clean(),
+            std_check("minimum_approvals", "PASSED", json!(1), json!(1)),
+            std_check("minimum_successful_builds", "PASSED", json!(1), json!(1)),
+        ]
+    };
+    let (s, e) = step(open_pr(), Some(ready()), builds(&["SUCCESSFUL"]));
+    assert_eq!((s.status, s.summary.as_str()), (Status::Ready, "Ready to merge"));
+    assert_eq!(titles(&e), ["Ready to merge"]);
+    assert_eq!(e[0].subtitle, "api #1", "event subtitle");
+
+    let (_, e) = step(open_pr(), Some(vec![clean(), std_check("minimum_successful_builds", "PENDING", json!(1), json!(0))]), builds(&["INPROGRESS"]));
+    assert!(e.is_empty());
+    let (_, e) = step(open_pr(), Some(ready()), builds(&["SUCCESSFUL"]));
+    assert!(e.is_empty(), "ready, running, ready does not repeat");
+    let (s, e) = step(open_pr(), Some(vec![clean(), std_check("minimum_successful_builds", "FAILED", json!(1), json!(0))]), builds(&["FAILED"]));
+    assert_eq!(titles(&e), ["Build failed"]);
+    assert_eq!(s.summary, "1 build failed");
+    let (s, e) = step(
+        cloud_pr("OPEN", false, 2, json!([person("Noa", false, Some("changes_requested"))])),
+        Some(vec![
+            clean(),
+            std_check("no_unresolved_tasks", "FAILED", json!(0), json!(2)),
+            std_check("no_changes_requested", "FAILED", json!(0), json!(1)),
+            std_check("maximum_commits_behind", "FAILED", json!(0), json!(3)),
+        ]),
+        none(),
+    );
+    assert_eq!(s.summary, "2 open tasks · Changes requested by Noa · 3 commits behind main", "several reasons");
+    assert_eq!(titles(&e), ["Changes requested by Noa"]);
+    let (s, e) = step(open_pr(), Some(vec![check("git_mergeability_check", "FAILED", true, json!({"reason": "conflicts"}))]), none());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Conflict, "Conflicts with main"));
+    assert_eq!(titles(&e), ["Merge conflict"]);
+    let (s, e) = step(open_pr(), None, none());
+    assert_eq!(s.status, Status::Unknown, "merge checks refused");
+    assert!(e.is_empty(), "unknown is quiet");
+    let (s, _) = step(open_pr(), Some(vec![check("git_mergeability_check", "UNKNOWN", true, json!({})), std_check("minimum_approvals", "PASSED", json!(1), json!(1))]), none());
+    assert_eq!(s.status, Status::Unknown, "git unknown");
+    let (s, _) = step(open_pr(), Some(vec![clean(), check("current_user_permission_check", "FAILED", true, json!({}))]), none());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Ready, "Ready to merge by someone with access"));
+    let (s, _) = step(open_pr(), Some(vec![clean()]), builds(&["FAILED"]));
+    assert_eq!(s.summary, "Ready to merge · 1 build failed", "advisory build");
+    let (s, _) = step(cloud_pr("OPEN", true, 0, json!([])), Some(vec![clean()]), none());
+    assert_eq!(s.status, Status::Draft);
+    let (s, _) = step(
+        open_pr(),
+        Some(vec![clean(), check("custom_pre_merge_check", "FAILED", true, json!({"check": {"name": "Jira linked"}, "message": "No Jira key in title"}))]),
+        none(),
+    );
+    assert_eq!(s.summary, "No Jira key in title", "custom check");
+    let (s, _) = step(
+        open_pr(),
+        Some(vec![
+            check("pullrequest_state_check", "PASSED", true, json!({"state": "QUEUED"})),
+            check("merge_queue_check", "PENDING", true, json!({"queued": true})),
+        ]),
+        none(),
+    );
+    assert_eq!((s.status, s.summary.as_str()), (Status::Running, "In the merge queue"));
+
+    // Errors keep the last known status
+    w.mock.set(json!({format!("{P}1"): {"_code": 500}}));
+    w.run();
+    assert_eq!(w.pr("api/pull-requests/1").error.as_deref(), Some("Bitbucket answered with error 500"));
+    assert_eq!(w.pr("api/pull-requests/1").snapshot.unwrap().title, "Fix login", "old details kept");
+    w.mock.set(json!({format!("{P}1"): {"_code": 429, "_headers": {"Retry-After": "120"}}}));
+    w.run();
+    let wait = w.refresher.paused_until.lock().unwrap()["bitbucket.org"] - pr2bar_core::models::now();
+    assert_eq!((wait / 10.0).round(), 12.0, "rate limit wait");
+    w.mock.set(json!({format!("{P}1"): open_pr()}));
+    w.run();
+    assert_eq!(w.pr("api/pull-requests/1").error.as_deref(), Some("Bitbucket's request limit was reached"), "not asked again until then");
+    w.refresher.paused_until.lock().unwrap().clear();
+    let evil = w.mock.base.replace("127.0.0.1", "localhost") + "/evil";
+    w.mock.set(json!({"evil_auth": "none", format!("{P}1"): {"_code": 302, "_headers": {"Location": evil}}}));
+    w.run();
+    assert_eq!(w.mock.dump()["evil_auth"], "none", "token never follows a redirect to another host");
+
+    // Merged, and finished groups
+    w.add("https://bitbucket.org/acme/api/pull-requests/2", Some("login"));
+    w.mock.set(json!({format!("{P}2"): cloud_pr("MERGED", false, 0, json!([]))}));
+    let (s, e) = step(cloud_pr("MERGED", false, 0, json!([])), None, none());
+    assert_eq!(s.status, Status::Merged);
+    assert_eq!(titles(&e), ["Merged"]);
+    assert_eq!(e[0].body, "Fix login\nAll 2 in Login are merged", "finished group");
+    let (s, _) = step(open_pr(), Some(vec![clean()]), none());
+    assert_eq!(s.status, Status::Merged, "merged ones are not polled again");
+
+    // Data Center
+    let d = "/rest/api/1.0/projects/OPS/repos/argo/pull-requests/7";
+    let dc = json!({"title": "Bump chart", "state": "OPEN", "author": {"user": {"displayName": "Sam"}},
+        "fromRef": {"displayId": "bump", "latestCommit": "abc"}, "toRef": {"displayId": "master"},
+        "reviewers": [{"user": {"displayName": "Ron"}, "approved": true, "status": "APPROVED"}]});
+    w.add("https://git.corp.io/projects/OPS/repos/argo/pull-requests/7", None);
+    w.mock.set(json!({d: dc, format!("{d}/merge"): {"canMerge": false, "conflicted": false, "outcome": "CLEAN",
+        "vetoes": [{"summaryMessage": "Requires 2 approvals", "detailedMessage": "You still need 1 approval"}]},
+        "/rest/build-status/1.0/commits/stats/abc": {"successful": 2, "failed": 0, "inProgress": 0}}));
+    w.run();
+    let s = w.pr("argo").snapshot.unwrap();
+    assert_eq!((s.status, s.summary.as_str(), s.builds.passed), (Status::Blocked, "You still need 1 approval", 2));
+    w.mock.set(json!({format!("{d}/merge"): {"canMerge": true, "conflicted": false, "outcome": "CLEAN", "vetoes": []}}));
+    assert_eq!(titles(&w.run()), ["Ready to merge"], "DC ready");
+    w.mock.set(json!({format!("{d}/merge"): {"canMerge": false, "conflicted": true, "outcome": "CONFLICTED", "vetoes": []}}));
+    assert_eq!(titles(&w.run()), ["Merge conflict"], "DC conflict");
+
+    // Merging
+    let m = format!("{P}50");
+    let headed = |state: &str, head: &str| {
+        let mut p = cloud_pr(state, false, 0, json!([]));
+        p["source"] = json!({"branch": {"name": "fix"}, "commit": {"hash": head}});
+        p["destination"] = json!({"branch": {"name": "main", "default_merge_strategy": "squash"}});
+        p
+    };
+    w.add("https://bitbucket.org/acme/api/pull-requests/50", None);
+    let k = "bitbucket.org/acme/api/pull-requests/50";
+    let okay = json!({"_code": 200, "_body": {"state": "MERGED"}, "_then": {m.clone(): headed("MERGED", "aaa")}});
+    w.mock.set(json!({m.clone(): headed("OPEN", "aaa"), format!("{m}/mergeability/checks"): {"values": [clean()]}, format!("POST {m}/merge"): okay}));
+    w.run();
+    assert_eq!(w.pr("requests/50").snapshot.unwrap().head.as_deref(), Some("aaa"), "head commit is recorded");
+    w.mock.set(json!({m.clone(): headed("OPEN", "bbb")}));
+    let updated = MergeOutcome::Stopped("Not merged, it was updated since you last looked. Review it, then merge again".into());
+    assert_eq!(w.merge(k, "aaa", "main"), updated, "new commits stop a merge");
+    assert_eq!(w.merge(k, "bbb", "release"), updated, "other target stops a merge");
+    w.mock.set(json!({format!("{m}/mergeability/checks"): {"values": [clean(), std_check("minimum_approvals", "FAILED", json!(1), json!(0))]}}));
+    assert_eq!(w.merge(k, "bbb", "main"), MergeOutcome::Stopped("Not merged, it changed: Needs 1 more approval".into()));
+    w.mock.set(json!({format!("{m}/mergeability/checks"): {"_code": 403}}));
+    assert_eq!(w.merge(k, "bbb", "main"), MergeOutcome::Stopped("Not merged, it changed: Merge checks not available".into()));
+    assert_eq!(w.mock.merges().len(), 0, "nothing was sent when stopped");
+    w.mock.set(json!({format!("{m}/mergeability/checks"): {"values": [clean()]},
+        format!("POST {m}/merge"): {"_code": 403, "_body": {"error": {"message": "Your credentials lack one or more required privilege scopes."}}}}));
+    assert_eq!(w.merge(k, "bbb", "main"), MergeOutcome::NeedsScope("This token can't merge. It needs write:pullrequest:bitbucket".into()));
+    w.mock.set(json!({format!("POST {m}/merge"): {"_code": 409, "_body": {"error": {"message": "Refs changed"}}}}));
+    assert_eq!(w.merge(k, "bbb", "main"), MergeOutcome::Stopped("Bitbucket didn't merge it: Refs changed".into()));
+    w.mock.set(json!({format!("POST {m}/merge"): {"_code": 555}}));
+    assert_eq!(
+        w.merge(k, "bbb", "main"),
+        MergeOutcome::Stopped("Bitbucket didn't confirm the merge. Check the pull request before trying again".into()),
+        "timeout is not called a failure"
+    );
+    w.mock.set(json!({format!("POST {m}/merge"): {"_code": 307, "_headers": {"Location": format!("{}{m}/merge", w.mock.base)}}}));
+    w.merge(k, "bbb", "main");
+    assert_eq!(w.mock.merges().len(), 4, "one request per attempt, no retry or redirect");
+    w.mock.set(json!({format!("POST {m}/merge"): {"_code": 202}}));
+    assert_eq!(w.merge(k, "bbb", "main"), MergeOutcome::Accepted, "merge queue");
+    w.mock.set(json!({format!("POST {m}/merge"): okay}));
+    assert_eq!(w.merge(k, "bbb", "main"), MergeOutcome::Merged);
+    assert_eq!(w.mock.merges().last().unwrap()[1], "{\"merge_strategy\":\"squash\"}", "default strategy is used");
+    assert_eq!(w.pr("requests/50").status(), Some(Status::Merged), "merged status is saved");
+    assert!(w.run().iter().all(|e| e.key != k), "no notification for your own merge");
+    assert_eq!(w.merge(k, "bbb", "main"), MergeOutcome::Stopped("It was already merged".into()), "no second merge");
+    let mut dc_ready = dc.clone();
+    dc_ready["version"] = json!(9);
+    w.mock.set(json!({d: dc_ready, format!("{d}/merge"): {"canMerge": true, "conflicted": false, "outcome": "CLEAN", "vetoes": []},
+        format!("POST {d}/merge"): {"_code": 200, "_body": {"state": "MERGED"}}}));
+    assert_eq!(w.merge("git.corp.io/projects/ops/repos/argo/pull-requests/7", "abc", "master"), MergeOutcome::Merged, "DC merge");
+    assert_eq!(w.mock.merges().last().unwrap()[0], format!("{d}/merge?version=9"), "DC sends the version");
+    w.edit(|s| {
+        s.remove(&[k.to_string()]);
+    });
+
+    // Credentials
+    w.add("https://other.io/projects/A/repos/b/pull-requests/1", None);
+    w.refresher.run(&w.store, true).unwrap();
+    assert_eq!(w.pr("other.io").error.as_deref(), Some("Add a token for other.io"), "missing token");
+    let c = &w.refresher.client;
+    let bad = Credential { email: "me@example.com".into(), token: "bad".into() };
+    assert_eq!(c.verify(Service::Bitbucket, "bitbucket.org", "", &bad).map(|e| e.message(Service::Bitbucket)).as_deref(), Some("Bitbucket rejected the token"));
+    w.mock.set(json!({"/2.0/user": {"_code": 403}}));
+    assert_eq!(c.verify(Service::Bitbucket, "bitbucket.org", "", &creds["bitbucket.org"]), None, "narrow token is accepted");
+
+    // Polling pace
+    let mut many = AppState::default();
+    many.add(&PrLink::find(&(1..=20).map(|n| format!("https://bitbucket.org/a/b/pull-requests/{n}")).collect::<Vec<_>>().join(" ")), None, None);
+    assert_eq!(Refresher::interval(&many), 360.0, "20 open pull requests slow the pace");
+    assert_eq!(Refresher::interval(&AppState::default()), 120.0, "default pace");
+
+    // GitHub
+    w.edit(|s| *s = AppState::default());
+    let g = "GQL acme/web/7";
+    let gk = "github.com/acme/web/pull/7";
+    let look = |answer: Value| -> (Snapshot, Vec<ChangeEvent>) {
+        w.mock.set(json!({g: answer}));
+        let events = w.run();
+        let pr = w.pr("web/pull/7");
+        assert_eq!(pr.error, None, "no error");
+        (pr.snapshot.unwrap(), events)
+    };
+    w.add("https://github.com/acme/web/pull/7", None);
+    let unresolved = json!({"reviewThreads": {"nodes": [{"isResolved": false}, {"isResolved": true}, {"isResolved": false}]}});
+
+    let (s, e) = look(
+        hub("BLOCKED")
+            .pr(json!({"reviewDecision": "REVIEW_REQUIRED", "latestOpinionatedReviews": {"nodes": [review("Lee", "APPROVED")]}}))
+            .runs(vec![required("test", None), r("lint", Some("SUCCESS"))])
+            .rule(json!({"requiredApprovingReviewCount": 2}))
+            .json(),
+    );
+    assert_eq!((s.status, s.summary.as_str(), s.title.as_str(), s.author.as_str()), (Status::Blocked, "Needs 1 more approval", "Add search", "dana"));
+    assert_eq!(s.checks.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Conflicts", "Approvals", "Required checks", "Other checks"]);
+    assert_eq!(s.checks[2].detail.as_deref(), Some("test is running"));
+    assert!(e.is_empty(), "first look is quiet");
+    let (s, e) = look(hub("BLOCKED").runs(vec![required("test", None)]).json());
+    assert_eq!(s.status, Status::Running, "only waiting for a check");
+    assert!(e.is_empty());
+    let (s, _) = look(hub("BLOCKED").runs(vec![r("test", Some("SUCCESS"))]).rule(json!({"requiredStatusCheckContexts": ["test", "deploy"]})).json());
+    assert_eq!(s.summary, "Waiting for deploy", "a required check that hasn't reported");
+    let (s, e) = look(
+        hub("CLEAN")
+            .pr(json!({"reviewDecision": "APPROVED", "latestOpinionatedReviews": {"nodes": [review("Lee", "APPROVED")]}}))
+            .runs(vec![required("test", Some("SUCCESS")), r("docs", Some("SKIPPED")), said("cov", "SUCCESS")])
+            .json(),
+    );
+    assert_eq!((s.status, s.summary.as_str()), (Status::Ready, "Ready to merge"));
+    assert_eq!(titles(&e), ["Ready to merge"]);
+    assert_eq!(e[0].subtitle, "web #7");
+    assert_eq!(s.builds, Builds { passed: 2, failed: 0, running: 0 }, "skipped checks don't count");
+    assert_eq!((s.head.as_deref(), s.merge_method.as_deref()), (Some("aaa"), Some("squash")));
+    let (s, e) = look(hub("BLOCKED").runs(vec![required("test", Some("FAILURE")), r("lint", Some("SUCCESS"))]).json());
+    assert_eq!(s.summary, "test failed");
+    assert_eq!(titles(&e), ["Checks failed"]);
+    let (s, _) = look(
+        hub("CLEAN")
+            .runs(vec![
+                run("test", Some("SUCCESS"), false, "2026-01-02T10:00:00Z", "CI"),
+                r("test", Some("CANCELLED")),
+                run("test", Some("SUCCESS"), false, "2026-01-01T10:00:00Z", "Nightly"),
+            ])
+            .json(),
+    );
+    assert_eq!(s.builds, Builds { passed: 2, failed: 0, running: 0 }, "only the newest run of each check");
+    let (s, _) = look(hub("UNSTABLE").runs(vec![r("lint", Some("FAILURE"))]).json());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Ready, "Ready to merge · lint failed"));
+    let (s, _) = look(hub("UNSTABLE").runs(vec![r("lint", None), r("e2e", None)]).json());
+    assert_eq!(s.summary, "Ready to merge · 2 checks running");
+    assert_eq!(look(hub("HAS_HOOKS").json()).0.status, Status::Ready);
+    let changes = hub("BLOCKED").pr(json!({"reviewDecision": "CHANGES_REQUESTED", "latestOpinionatedReviews": {"nodes": [review("Noa", "CHANGES_REQUESTED")]}}));
+    assert_eq!(look(changes.json()).0.summary, "Changes requested by Noa");
+    assert_eq!(look(hub("BLOCKED").pr(unresolved.clone()).json()).0.summary, "2 unresolved conversations");
+    assert_eq!(look(hub("CLEAN").pr(unresolved).json()).0.summary, "Ready to merge · 2 unresolved conversations");
+    assert_eq!(look(hub("BLOCKED").json()).0.summary, "Blocked by the repository's rules");
+    let (s, _) = look(hub("BEHIND").json());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Blocked, "Behind main"));
+    let (s, e) = look(hub("DIRTY").pr(json!({"mergeable": "CONFLICTING"})).json());
+    assert_eq!((s.status, s.summary.as_str()), (Status::Conflict, "Conflicts with main"));
+    assert_eq!(titles(&e), ["Merge conflict"]);
+    assert_eq!(look(hub("BLOCKED").pr(json!({"isDraft": true, "reviewDecision": "REVIEW_REQUIRED"})).json()).0.status, Status::Draft);
+    let (s, _) = look(hub("CLEAN").pr(json!({"isInMergeQueue": true, "isMergeQueueEnabled": true})).json());
+    assert_eq!((s.summary.as_str(), s.merge_method.as_deref()), ("In the merge queue", Some("queue")));
+    assert_eq!(look(hub("CLEAN").repo(json!({"viewerPermission": "READ"})).json()).0.summary, "Ready to merge by someone with access");
+    let (s, _) = look(json!([hub("UNKNOWN").pr(json!({"mergeable": "UNKNOWN"})).json(), hub("CLEAN").json()]));
+    assert_eq!(s.status, Status::Ready, "asks again when GitHub is still working it out");
+    let (s, e) = look(hub("UNKNOWN").pr(json!({"mergeable": "UNKNOWN"})).json());
+    assert_eq!(s.status, Status::Unknown, "still unknown");
+    assert!(e.is_empty(), "unknown is quiet");
+    // A token that can't read checks: GitHub leaves them out and says so.
+    let hidden_runs = || {
+        json!({"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+               "path": ["repository", "pullRequest", "statusCheckRollup", "contexts", "nodes", 0]})
+    };
+    let (s, _) = look(hub("BLOCKED").runs(vec![Value::Null, said("cov", "SUCCESS")]).errors(vec![hidden_runs()]).json());
+    assert_eq!(s.summary, "Blocked by a rule or a check this token can't read");
+    assert!(s.checks.iter().any(|c| c.detail.as_deref() == Some("This token can't read all check results")));
+    assert_eq!(look(hub("CLEAN").errors(vec![hidden_runs()]).json()).0.summary, "Ready to merge", "hidden checks don't matter when ready");
+    w.mock.set(json!({format!("{g} c1"): hub("CLEAN").runs(vec![required("last", Some("FAILURE"))]).json()}));
+    assert_eq!(look(hub("BLOCKED").runs(vec![r("first", Some("SUCCESS"))]).next("c1").json()).0.summary, "last failed", "more than one page of checks");
+    let method = |given: &str, linear: bool| {
+        pr2bar_core::status::github_merge_method(&json!({"viewerDefaultMergeMethod": given, "mergeCommitAllowed": true,
+            "squashMergeAllowed": true, "rebaseMergeAllowed": false, "pullRequest": {"baseRef": {"refUpdateRule": {"requiresLinearHistory": linear}}}}))
+    };
+    assert_eq!((method("MERGE", false).as_deref(), method("REBASE", true).as_deref()), (Some("merge"), Some("squash")), "only allowed methods");
+    // Closed, and opened again
+    let (s, e) = look(hub("BLOCKED").pr(json!({"state": "CLOSED"})).json());
+    assert_eq!(s.summary, "Closed");
+    assert_eq!(titles(&e), ["Closed"]);
+    assert_eq!(titles(&look(hub("CLEAN").json()).1), ["Ready to merge"], "opened again");
+
+    // GitHub problems
+    let trouble = |answer: Value| -> Option<String> {
+        w.mock.set(json!({g: answer}));
+        w.run();
+        w.pr("web/pull/7").error
+    };
+    let gone = json!({"repository": null});
+    assert_eq!(trouble(json!({"data": gone, "errors": [{"type": "NOT_FOUND", "message": "x"}]})).as_deref(), Some("Not found, or the token can't see it"));
+    assert_eq!(
+        trouble(json!({"data": gone, "errors": [{"type": "FORBIDDEN", "message": "Resource protected by organization SAML enforcement.", "extensions": {"saml_failure": true}}]})).as_deref(),
+        Some("Authorize the token for this organization in GitHub's token settings (Configure SSO)")
+    );
+    assert_eq!(trouble(json!({"_code": 401})).as_deref(), Some("GitHub rejected the token"));
+    assert_eq!(trouble(json!({"_code": 502})).as_deref(), Some("GitHub answered with error 502"));
+    assert_eq!(trouble(json!({"_code": 403})).as_deref(), Some("The token has no access to this pull request"));
+    let reset = (pr2bar_core::models::now() as i64 + 900).to_string();
+    w.mock.set(json!({g: {"_code": 403, "_headers": {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}}}));
+    w.run();
+    let wait = w.refresher.paused_until.lock().unwrap()["github.com"] - pr2bar_core::models::now();
+    assert_eq!((wait / 100.0).round(), 9.0, "waits until GitHub's limit starts again");
+    w.add("https://bitbucket.org/acme/api/pull-requests/1", None);
+    w.mock.set(json!({format!("{P}1"): open_pr(), format!("{P}1/mergeability/checks"): {"values": [clean()]}}));
+    w.run();
+    assert_eq!(w.pr("api/pull-requests/1").status(), Some(Status::Ready), "Bitbucket carries on meanwhile");
+    assert_eq!(w.pr("web/pull/7").error.as_deref(), Some("GitHub's request limit was reached"), "and GitHub waits");
+    w.refresher.paused_until.lock().unwrap().clear();
+    let mut hundred = AppState::default();
+    hundred.add(&(1..=100).flat_map(|n| PrLink::find(&format!("https://github.com/a/b/pull/{n}"))).collect::<Vec<_>>(), None, None);
+    assert_eq!(Refresher::interval(&hundred), 360.0, "long GitHub lists are checked less often");
+    let bad = Credential { email: String::new(), token: "bad".into() };
+    assert_eq!(c.verify(Service::Github, "github.com", "", &bad).map(|e| e.message(Service::Github)).as_deref(), Some("GitHub rejected the token"));
+    let mut verdicts = vec![];
+    for scopes in [Some("repo, read:org"), Some("gist"), Some(""), None] {
+        let mut me = json!({"data": {"viewer": {"login": "sam"}}});
+        if let Some(scopes) = scopes {
+            me["_headers"] = json!({"X-OAuth-Scopes": scopes});
+        }
+        w.mock.set(json!({"GQL viewer": me}));
+        verdicts.push(c.verify(Service::Github, "github.com", "", &creds["github.com"]).map(|e| e.message(Service::Github)));
+    }
+    let missing = Some("This token is missing the repo scope".to_string());
+    assert_eq!(verdicts, [None, missing.clone(), missing, None], "scopes");
+
+    // Merging on GitHub
+    let put = "POST /repos/acme/web/pulls/7/merge";
+    let sent_before = w.mock.merges().len();
+    let try_merge = || w.merge(gk, "aaa", "main");
+    w.mock.set(json!({g: hub("CLEAN").pr(json!({"headRefOid": "bbb"})).json()}));
+    w.run();
+    assert_eq!(try_merge(), updated, "GitHub: new commits stop a merge");
+    w.mock.set(json!({g: hub("BLOCKED").pr(json!({"reviewDecision": "REVIEW_REQUIRED"})).json()}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("Not merged, it changed: Needs an approval".into()));
+    assert_eq!(w.mock.merges().len(), sent_before, "GitHub: nothing was sent when stopped");
+    w.mock.set(json!({g: hub("CLEAN").json(), put: {"_code": 405, "_body": {"message": "Squash merges are not allowed on this repository."}}}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("GitHub didn't merge it: Squash merges are not allowed on this repository.".into()));
+    w.mock.set(json!({put: {"_code": 403, "_body": {"message": "Resource not accessible by personal access token"}}}));
+    assert_eq!(try_merge(), MergeOutcome::NeedsScope("This token can't merge. It needs the repo scope".into()));
+    w.mock.set(json!({put: {"_code": 502}}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("GitHub didn't confirm the merge. Check the pull request before trying again".into()));
+    w.mock.set(json!({put: {"_code": 200, "_body": {"merged": true}, "_then": {g: hub("UNKNOWN").pr(json!({"state": "MERGED"})).json()}}}));
+    assert_eq!(try_merge(), MergeOutcome::Merged, "GitHub: merged");
+    let puts = w.mock.merges();
+    assert_eq!(puts.len(), sent_before + 4, "GitHub: one request per attempt");
+    let body: Value = serde_json::from_str(puts.last().unwrap()[1].as_str().unwrap()).unwrap();
+    assert_eq!((body["sha"].as_str(), body["merge_method"].as_str()), (Some("aaa"), Some("squash")), "only the confirmed commit, with the shown method");
+    w.edit(|s| {
+        s.prs[0].snapshot = None;
+        s.prs[0].baseline = None;
+    });
+    w.mock.set(json!({g: hub("CLEAN").pr(json!({"isMergeQueueEnabled": true})).json(),
+        "GQL enqueue": {"data": {"enqueuePullRequest": {"mergeQueueEntry": {"position": 1}}}, "_then": 0}}));
+    assert_eq!(try_merge(), MergeOutcome::Accepted, "GitHub: joins the merge queue");
+    assert_eq!(w.mock.merges().last().unwrap()[0], "GQL enqueue", "through the queue, not a direct merge");
+    w.mock.set(json!({"GQL enqueue": {"data": null, "errors": [{"type": "UNPROCESSABLE", "message": "Pull request is already in the queue"}]}}));
+    assert_eq!(try_merge(), MergeOutcome::Stopped("GitHub didn't merge it: Pull request is already in the queue".into()));
+
+    // Merge order
+    w.edit(|s| *s = AppState::default());
+    let [first, second, third] = [21, 22, 23].map(|n| format!("github.com/acme/web/pull/{n}"));
+    for n in [21, 22, 23] {
+        w.add(&format!("https://github.com/acme/web/pull/{n}"), None);
+    }
+    w.edit(|s| {
+        assert!(s.set_after(&second, Some(&first)));
+        assert!(s.set_after(&third, Some(&second)));
+    });
+    let order = |states: Vec<(u32, Value)>| -> Vec<ChangeEvent> {
+        let routes: serde_json::Map<String, Value> = states.into_iter().map(|(n, v)| (format!("GQL acme/web/{n}"), v)).collect();
+        w.mock.set(Value::Object(routes));
+        w.run()
+    };
+    let readiness = || {
+        let s = w.store.read().unwrap();
+        s.prs.iter().map(|p| s.is_ready(p)).collect::<Vec<_>>()
+    };
+    order(vec![(21, hub("BLOCKED").json()), (22, hub("BLOCKED").json()), (23, hub("CLEAN").json())]);
+    assert_eq!(readiness(), [false, false, false], "ready, but waiting");
+    assert!(order(vec![(22, hub("CLEAN").json())]).is_empty(), "no \"ready\" while it waits");
+    assert_eq!(w.merge(&second, "aaa", "main"), MergeOutcome::Stopped("Not merged, web #21 has to be merged first".into()));
+    assert_eq!(order(vec![(21, hub("CLEAN").json())]).iter().map(|e| e.subtitle.as_str()).collect::<Vec<_>>(), ["web #21"]);
+    let released = order(vec![(21, hub("CLEAN").pr(json!({"state": "MERGED"})).json())]);
+    assert_eq!(released.iter().map(|e| format!("{} {}", e.title, e.subtitle)).collect::<Vec<_>>(), ["Merged web #21", "Ready to merge web #22"]);
+    assert_eq!(released.last().unwrap().body, "Add search\nweb #21 is merged", "and why");
+    assert_eq!(readiness(), [false, true, false], "one at a time");
+    assert!(order(vec![]).is_empty(), "announced once");
+    w.edit(|s| {
+        s.remove(&[second.clone()]);
+    });
+    assert_eq!(readiness(), [false, true], "taking it out of the list ends the wait");
+}

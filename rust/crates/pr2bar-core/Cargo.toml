@@ -13,6 +13,7 @@ regex.workspace = true
 uuid.workspace = true
 dirs.workspace = true
 percent-encoding.workspace = true
+reqwest.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
