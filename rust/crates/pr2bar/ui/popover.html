@@ -79,6 +79,11 @@ svg { display: block; flex: none; }
 .sub .repo { flex: 0 1 auto; min-width: 50px; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
 .sub .who2 { flex: 0 1 auto; min-width: 24px; max-width: 34%; overflow: hidden; text-overflow: ellipsis; }
 .sub .why { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.talk { display: flex; align-items: center; gap: 3px; height: 22px; padding: 0 5px; border-radius: 5px; color: var(--ready); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.talk:hover { background: var(--hover); }
+.tabs .talk { display: inline-flex; height: auto; padding: 0; margin-left: 7px; vertical-align: -1px; }
+.said { display: block; width: 100%; padding: 2.5px 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--second); }
+.said b { color: var(--text); font-weight: 600; }
 .acts { display: none; align-items: center; }
 .row:hover .acts, .row:focus-within .acts { display: flex; }
 .merge { height: 22px; padding: 0 9px; margin-right: 3px; font-size: 12px; white-space: nowrap; }
@@ -244,6 +249,7 @@ const CHECK = {
 const I = {
   chev: () => svg(9, 10, '<path d="M3.5 1.5L7 5 3.5 8.5"/>'),
   copy: () => svg(14, 16, '<rect x="5.5" y="5.5" width="8" height="8.5" rx="1.6"/><path d="M10.5 5.3V3.6A1.6 1.6 0 0 0 8.9 2H4.1a1.6 1.6 0 0 0-1.6 1.6v5.3a1.6 1.6 0 0 0 1.6 1.6h1.2"/>'),
+  talk: () => svg(12, 16, '<path d="M2 3.6A1.6 1.6 0 0 1 3.6 2h8.8A1.6 1.6 0 0 1 14 3.6v6a1.6 1.6 0 0 1-1.6 1.6H7.6L4.4 14v-2.8h-.8A1.6 1.6 0 0 1 2 9.6z"/>'),
   close: () => svg(14, 16, '<path d="M4 4l8 8M12 4l-8 8"/>'),
   more: () => svg(14, 16, '<g fill="currentColor" stroke="none"><circle cx="3.2" cy="8" r="1.35"/><circle cx="8" cy="8" r="1.35"/><circle cx="12.8" cy="8" r="1.35"/></g>'),
   sync: () => svg(14, 16, '<path d="M13.5 8a5.5 5.5 0 1 1-1.7-4M13.6 1.8v2.8h-2.8"/>'),
@@ -291,6 +297,21 @@ function ago(t) {
   return m < 1 ? "Checked just now" : m < 60 ? `Checked ${m} min ago` : m < 1440 ? `Checked ${Math.floor(m / 60)} h ago` : `Checked ${Math.floor(m / 1440)} d ago`;
 }
 
+// Comments by other people since the pull request was last opened from here. The app keeps the newest 20.
+const unreadOf = p => p.commentsSeen == null ? [] : (p.snapshot?.comments || []).filter(c => c.at > p.commentsSeen);
+const commentCount = n => n === 1 ? "1 new comment" : `${n}${n >= 20 ? "+" : ""} new comments`;
+function talkButton(p) {
+  const unread = unreadOf(p), last = unread[unread.length - 1];
+  return last && h("button", { class: "talk", title: `${commentCount(unread.length)}\n${last.author}: ${last.text}`, "aria-label": `${commentCount(unread.length)}, the last by ${last.author}. Open`,
+    onclick: () => send("openComments", { key: p.key }) }, I.talk(), unread.length >= 20 ? "20+" : String(unread.length));
+}
+function commentRows(p) {
+  const unread = unreadOf(p);
+  return unread.length > 0 && h("div", { class: "meta", style: "display:block" },
+    unread.slice(-3).map(c => h("button", { class: "said", dir: "auto", title: c.text, onclick: () => send("openComments", { key: p.key }) }, h("b", {}, c.author), ` ${c.text}`)),
+    h("button", { class: "link", onclick: () => send("readComments", { key: p.key }) }, "Mark as read"));
+}
+
 function prRow(p) {
   const s = p.snapshot, status = statusOf(p), open = expanded.has(p.key);
   const why = p.error || (status === "waiting" ? waitText(blockerOf(p)) : s ? s.summary : "Checking");
@@ -301,6 +322,7 @@ function prRow(p) {
     h("button", { class: "main", title: `${s?.title || p.url}\n${why}`, "aria-label": `${s?.title || p.url}. ${why}. Open in ${SERVICE[serviceOf(p)]}`, onclick: () => send("open", { key: p.key }) },
       h("div", { class: "title", dir: "auto" }, s?.title || `${repo} #${p.number}`),
       h("div", { class: "sub" }, h("span", { class: "repo" }, repo), h("span", { class: "num" }, `#${p.number}`), h("span", { class: "why " + (p.error ? "blocked" : status) }, why))),
+    talkButton(p),
     h("div", { class: "acts" },
       canMerge(p) && asking?.key !== p.key && h("button", { class: "btn merge", onclick: () => askMerge(p) }, "Merge"),
       sessionApp(p) && iconButton(I.session, `Open session in ${sessionApp(p)}`, () => send("openSession", { key: p.key })),
@@ -343,8 +365,9 @@ function details(p) {
     (s?.checks || []).map(c => h("div", { class: "check" + (c.state === "fail" ? " bad" : "") },
       svg(12, 12, CHECK[c.state][1], c.state === "fail" && !c.blocking ? "blocked" : CHECK[c.state][0]),
       h("span", { class: "lab", dir: "auto" }, c.label), h("span", { class: "det", dir: "auto" }, c.detail || ""))),
+    commentRows(p),
     afterRow(p),
-    h("div", { class: "meta", style: s?.checks?.length || afterRow(p) ? "" : "border:0;padding:0;margin:0" },
+    h("div", { class: "meta", style: s?.checks?.length || commentRows(p) || afterRow(p) ? "" : "border:0;padding:0;margin:0" },
       h("span", { class: "branch", title: s ? `${s.sourceBranch} into ${s.targetBranch}, by ${s.author}` : "" }, s ? `${s.sourceBranch} into ${s.targetBranch}, ${s.author}` : "No details yet"),
       groupSelect(p.groupID || "", v => send("move", { keys: [p.key], groupID: v }), "Group")),
     p.session && h("div", { class: "sess" },
@@ -459,8 +482,10 @@ const daysSince = t => { const a = new Date(t * 1000), b = new Date(); a.setHour
 function showTab(name) { tab = name; asking = null; $("scroll").scrollTop = 0; render(); }
 function renderTabs(split) {
   const waiting = (model.reviews || []).filter(r => !r.changesAsked).length, focused = $("tabs").contains(document.activeElement);
+  const talk = model.prs.reduce((n, p) => n + unreadOf(p).length, 0);
   const one = (name, text, count) => h("button", { role: "tab", "aria-selected": String(tab === name), tabindex: tab === name ? null : "-1", onclick: () => showTab(name),
-    onkeydown: e => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) showTab(name === "mine" ? "review" : "mine"); } }, text, h("span", { class: "n" }, String(count)));
+    onkeydown: e => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) showTab(name === "mine" ? "review" : "mine"); } }, text, h("span", { class: "n" }, String(count)),
+    name === "mine" && talk > 0 && h("span", { class: "talk", title: commentCount(talk) }, I.talk(), String(talk)));
   $("tabs").hidden = !split;
   $("tabs").replaceChildren(...(split ? [one("mine", "Mine", model.prs.length), one("review", "To review", waiting)] : []));
   if (focused) $("tabs").querySelector("[aria-selected=true]")?.focus();
@@ -695,6 +720,7 @@ function renderSettings() {
       h("label", { class: "opt" }, h("span", {}, "Check every"), h("select", { onchange: e => send("setInterval", { seconds: +e.target.value }) },
         [[60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"]].map(([v, t]) => h("option", { value: v, selected: v === st.intervalSeconds }, t)))),
       toggle("Notify me when a status changes", st.notifications, "setNotifications"),
+      h("label", { class: "opt" }, h("span", {}, "Notify me when someone comments"), h("input", { type: "checkbox", checked: !!model.find?.comments, onchange: e => send("setFind", { name: "commentNotify", on: e.target.checked }) })),
       model.notificationsBlocked && st.notifications && blockedNote(),
       toggle("Open at login", model.launchAtLogin, "setLogin")),
     h("div", { class: "sec" }, h("h2", {}, `Version ${model.version || ""}`),

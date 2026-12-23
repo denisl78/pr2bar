@@ -1,12 +1,15 @@
 //! Bitbucket Cloud and Data Center.
 
 use crate::client::{Answer, Client, Credential, MergeAnswer, Result, ServiceError, read_answer};
+use crate::comments::Comment;
 use crate::discovery::{Findings, FoundPr, Search, service_date};
 use crate::json::{arr, int};
 use crate::link::PrLink;
 use crate::models::{Builds, Snapshot};
 use crate::status;
-use serde_json::json;
+use percent_encoding::percent_decode_str;
+use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::time::Duration;
 
 impl Client {
@@ -63,7 +66,30 @@ impl Client {
             }
         }
         let mergeability = checks.filter(|c| !c["values"].is_null());
-        Ok(status::cloud(&pr, mergeability.as_ref(), builds))
+        let mut snapshot = status::cloud(&pr, mergeability.as_ref(), builds);
+        snapshot.comments = self.cloud_comments(link, &base, &pr);
+        Ok(snapshot)
+    }
+
+    fn cloud_comments(&self, link: &PrLink, base: &str, pr: &Value) -> Option<Vec<Comment>> {
+        self.comments(base, int(&pr["comment_count"])?, &pr["updated_on"], || {
+            let me = self.me(&link.host, || {
+                let root = self.base_override.as_deref().unwrap_or("https://api.bitbucket.org");
+                Ok(self.get(&format!("{root}/2.0/user"), &link.host, None)?["uuid"].as_str().map(str::to_string))
+            })?;
+            let answer = self.get(&format!("{base}/comments?sort=-created_on&pagelen=50"), &link.host, None).ok()?;
+            let comments = answer["values"].as_array()?.iter().filter_map(|c| {
+                let by = &c["user"];
+                let hidden = c["deleted"].as_bool() == Some(true) || c["pending"].as_bool() == Some(true);
+                if hidden || by["uuid"].as_str() == Some(&me) || by["type"].as_str() == Some("app_user") {
+                    return None;
+                }
+                let at = service_date(c["created_on"].as_str());
+                let url = format!("{}/_/diff#comment-{}", link.url(), int(&c["id"])?);
+                Comment::new(by["display_name"].as_str(), at, c["content"]["raw"].as_str().unwrap_or(""), url)
+            });
+            Some(comments.collect())
+        })
     }
 
     // Data Center
@@ -71,7 +97,7 @@ impl Client {
     pub(crate) fn server(&self, link: &PrLink) -> Result<Snapshot> {
         let root = self.server_root(link);
         let base = self.server_base(link);
-        let pr = self.get(&base, &link.host, None)?;
+        let (pr, headers) = self.get_with_headers(&base, &link.host, None)?;
         if pr["state"].is_null() {
             return Err(ServiceError::BadAnswer);
         }
@@ -89,7 +115,34 @@ impl Client {
         let stats = stats?;
         let count = |key: &str| stats.as_ref().and_then(|s| int(&s[key])).unwrap_or(0) as u32;
         let builds = Builds { passed: count("successful"), failed: count("failed"), running: count("inProgress") };
-        Ok(status::server(&pr, merge?.as_ref(), builds))
+        let mut snapshot = status::server(&pr, merge?.as_ref(), builds);
+        // Bitbucket names the token's user in every answer.
+        let me = headers.get("X-AUSERNAME").and_then(|v| v.to_str().ok()).map(|v| percent_decode_str(v).decode_utf8_lossy().into_owned());
+        snapshot.comments = me.and_then(|me| self.server_comments(link, &base, &pr, &me));
+        Ok(snapshot)
+    }
+
+    fn server_comments(&self, link: &PrLink, base: &str, pr: &Value, me: &str) -> Option<Vec<Comment>> {
+        // Without comments the count is left out.
+        let count = int(&pr["properties"].as_object()?.get("commentCount").cloned().unwrap_or_default()).unwrap_or(0);
+        self.comments(base, count, &pr["updatedDate"], || {
+            let answer = self.get(&format!("{base}/activities?limit=100"), &link.host, None).ok()?;
+            // Replies are inside the comment they answer, and each may also be an activity of its own.
+            let mut waiting: Vec<&Value> = answer["values"].as_array()?.iter().map(|a| &a["comment"]).filter(|c| !c.is_null()).collect();
+            let (mut seen, mut out) = (HashSet::new(), vec![]);
+            while let Some(c) = waiting.pop() {
+                waiting.extend(arr(&c["comments"]));
+                let (Some(id), by) = (int(&c["id"]), &c["author"]) else { continue };
+                let mine = by["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(me));
+                if !seen.insert(id) || mine || by["type"].as_str() == Some("SERVICE") {
+                    continue;
+                }
+                let at = int(&c["createdDate"]).map(|ms| ms as f64 / 1000.0);
+                let url = format!("{}/overview?commentId={id}", link.url());
+                out.extend(Comment::new(by["displayName"].as_str(), at, c["text"].as_str().unwrap_or(""), url));
+            }
+            Some(out)
+        })
     }
 
     // Finding pull requests

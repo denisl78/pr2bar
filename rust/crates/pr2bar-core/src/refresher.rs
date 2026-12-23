@@ -2,6 +2,7 @@
 
 use crate::changes::{self, ChangeEvent};
 use crate::client::{Client, MergeAnswer, ServiceError};
+use crate::comments;
 use crate::link::{PrLink, Service};
 use crate::models::{AppState, Snapshot, Status, TrackedPr, now};
 use crate::store::Store;
@@ -12,6 +13,8 @@ use std::sync::Mutex;
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub events: Vec<ChangeEvent>,
+    /// New comments, at most one event per pull request.
+    pub comments: Vec<ChangeEvent>,
     /// Some were left for later because a server asked to slow down: check again this many seconds from now.
     pub check_again_in: Option<f64>,
 }
@@ -157,7 +160,9 @@ impl Refresher {
                     continue;
                 }
                 match result {
-                    Ok(snapshot) => {
+                    Ok(mut snapshot) => {
+                        comments::keep_known(pr, &mut snapshot);
+                        outcome.comments.extend(comments::event(pr, &snapshot));
                         if let Some(event) = changes::event(pr, &snapshot) {
                             outcome.events.push(event);
                         }
@@ -271,7 +276,9 @@ fn record(store: &Store, snapshot: &Snapshot, key: &str) -> io::Result<()> {
     store.edit(|state| {
         if let Some(pr) = state.prs.iter_mut().find(|p| p.key == key) {
             pr.baseline = changes::next_baseline(pr.baseline, snapshot.status);
-            pr.snapshot = Some(snapshot.clone());
+            let mut snapshot = snapshot.clone();
+            comments::keep_known(pr, &mut snapshot);
+            pr.snapshot = Some(snapshot);
             pr.error = None;
         }
         Ok::<_, io::Error>(())

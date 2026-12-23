@@ -1,8 +1,9 @@
 //! github.com, GitHub Enterprise Cloud on ghe.com, and GitHub Enterprise Server.
 
 use crate::client::{Answer, Client, Credential, MergeAnswer, Result, ServiceError, header_f64, read_answer};
+use crate::comments::{self, Comment};
 use crate::discovery::{Findings, FoundPr, Search, service_date};
-use crate::json::arr;
+use crate::json::{arr, int};
 use crate::link::PrLink;
 use crate::models::{Snapshot, now};
 use crate::status;
@@ -28,6 +29,9 @@ static QUERY: LazyLock<String> = LazyLock::new(|| {
       author {{ login ... on User {{ name }} }}
       latestOpinionatedReviews(first: 50) {{ nodes {{ state author {{ login ... on User {{ name }} }} }} }}
       reviewThreads(first: 100) {{ nodes {{ isResolved }} }}
+      comments(last: 30) {{ nodes {{ databaseId createdAt bodyText viewerDidAuthor isMinimized author {{ __typename login ... on User {{ name }} }} }} }}
+      reviews(last: 30) {{ nodes {{ databaseId submittedAt bodyText viewerDidAuthor isMinimized author {{ __typename login ... on User {{ name }} }}
+        comments(first: 1) {{ nodes {{ bodyText }} }} }} }}
       baseRef {{ refUpdateRule {{ requiredApprovingReviewCount requiredStatusCheckContexts requiresCodeOwnerReviews requiresConversationResolution requiresLinearHistory }} }}
       statusCheckRollup {{ {CONTEXTS} }}
     }}
@@ -95,7 +99,9 @@ impl Client {
             checks.extend(arr(&contexts["nodes"]).iter().cloned());
             pages += 1;
         }
-        Ok(status::github(&repo, &checks, hidden))
+        let mut snapshot = status::github(&repo, &checks, hidden);
+        snapshot.comments = github_comments(&repo["pullRequest"], &link.url());
+        Ok(snapshot)
     }
 
     fn github_pr(&self, link: &PrLink) -> Result<(Value, bool)> {
@@ -273,6 +279,27 @@ impl Client {
             _ => Err(ServiceError::Server(code)),
         }
     }
+}
+
+/// Comments on the pull request and on its code. GitHub keeps the latter, and replies to them, in reviews.
+fn github_comments(pr: &Value, url: &str) -> Option<Vec<Comment>> {
+    pr["comments"]["nodes"].as_array()?;
+    let read = |c: &Value, at: &str, text: &str, part: &str| {
+        let by = &c["author"];
+        if c["viewerDidAuthor"].as_bool() == Some(true) || c["isMinimized"].as_bool() == Some(true) || by["__typename"].as_str() == Some("Bot") {
+            return None;
+        }
+        let link = int(&c["databaseId"]).map_or_else(|| url.to_string(), |id| format!("{url}#{part}-{id}"));
+        Comment::new(by["name"].as_str().filter(|n| !n.is_empty()).or(by["login"].as_str()), service_date(c[at].as_str()), text, link)
+    };
+    let direct = arr(&pr["comments"]["nodes"]).iter().filter_map(|c| read(c, "createdAt", c["bodyText"].as_str().unwrap_or(""), "issuecomment"));
+    let reviews = arr(&pr["reviews"]["nodes"]).iter().filter_map(|r| {
+        // An approval without a word isn't a comment.
+        let on_code = arr(&r["comments"]["nodes"]).first().map(|c| c["bodyText"].as_str().unwrap_or(""));
+        let text = r["bodyText"].as_str().filter(|t| !t.is_empty()).or(on_code)?;
+        read(r, "submittedAt", text, "pullrequestreview")
+    });
+    Some(comments::newest(direct.chain(reviews).collect()))
 }
 
 fn github_problem(errors: &[Value]) -> ServiceError {
