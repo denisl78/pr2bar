@@ -64,6 +64,12 @@ impl ksni::Tray for SniTray {
                 ..Default::default()
             }
             .into(),
+            StandardItem {
+                label: "Settings…".into(),
+                activate: Box::new(|t: &mut Self| on_main(&t.app, crate::app::show_settings)),
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit pr2bar".into(),

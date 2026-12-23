@@ -50,8 +50,15 @@ fn raw(icon: &glib::Object) -> *mut gtk::ffi::GtkStatusIcon {
     icon.as_ptr() as *mut gtk::ffi::GtkStatusIcon
 }
 
-/// Shows the icon. `left` runs on a left click; the menu has the summary line, "Check now" and "Quit pr2bar".
-pub fn create(rgba: &[u8], size: u32, left: impl Fn() + 'static, check_now: impl Fn() + 'static, quit: impl Fn() + 'static) {
+/// Shows the icon. `left` runs on a left click; the menu has the summary line, "Check now", "Settings…" and "Quit pr2bar".
+pub fn create(
+    rgba: &[u8],
+    size: u32,
+    left: impl Fn() + 'static,
+    check_now: impl Fn() + 'static,
+    settings: impl Fn() + 'static,
+    quit: impl Fn() + 'static,
+) {
     let image = pixbuf(rgba, size);
     // SAFETY: a new GtkStatusIcon, whose reference the Object takes over.
     let icon: glib::Object = unsafe { from_glib_full(gtk::ffi::gtk_status_icon_new_from_pixbuf(image.to_glib_none().0) as *mut glib::gobject_ffi::GObject) };
@@ -61,13 +68,15 @@ pub fn create(rgba: &[u8], size: u32, left: impl Fn() + 'static, check_now: impl
     summary.set_sensitive(false);
     let open = gtk::MenuItem::with_label("Open pr2bar");
     let check = gtk::MenuItem::with_label("Check now");
+    let settings_item = gtk::MenuItem::with_label("Settings…");
     let quit_item = gtk::MenuItem::with_label("Quit pr2bar");
     let left = std::rc::Rc::new(left);
     let opener = left.clone();
     open.connect_activate(move |_| opener());
     check.connect_activate(move |_| check_now());
+    settings_item.connect_activate(move |_| settings());
     quit_item.connect_activate(move |_| quit());
-    for item in [&summary, &open, &check] {
+    for item in [&summary, &open, &check, &settings_item] {
         menu.append(item);
     }
     menu.append(&gtk::SeparatorMenuItem::new());
