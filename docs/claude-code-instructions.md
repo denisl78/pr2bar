@@ -21,7 +21,7 @@ Check it with `claude mcp list`.
 Copy this into `~/.claude/CLAUDE.md`, which Claude Code reads in every project. It works for other agents too, in their
 own instructions file.
 
-If you added them before version 1.8.2, replace the line that says which services are supported.
+If you added them before version 2.0, replace the line that says which services are supported.
 
 ```markdown
 ## pr2bar
