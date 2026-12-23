@@ -58,12 +58,14 @@ struct Prefs {
     review_count: bool,
     /// Find only ones from the last so many days. 0 for all.
     find_days: u32,
+    /// Take merged ones out of the list.
+    clean_merged: bool,
     scope_note_off: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, scope_note_off: false }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false }
     }
 }
 
@@ -468,6 +470,14 @@ pub(crate) fn refresh(app: &AppHandle, only_new: bool) {
     push(app);
     let app = app.clone();
     std::thread::spawn(move || {
+        // The ones that an earlier check found merged, so that each shows as merged for a while.
+        if !only_new && prefs(&shared).clean_merged && !state(&app).done().is_empty() {
+            let _ = shared.store.edit(|s| {
+                let done = s.done();
+                s.remove(&done);
+                Ok::<_, std::io::Error>(())
+            });
+        }
         let outcome = shared.refresher.run(&shared.store, only_new);
         let s = state(&app);
         let again = {
@@ -653,7 +663,7 @@ fn push(app: &AppHandle) {
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": null, "checkForUpdates": false,
-        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days},
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged},
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off,
     });
     run_js(app, &format!("app.update({model})"));
@@ -896,12 +906,13 @@ fn message(app: AppHandle, body: Value) {
                     "reviewNotify" => p.review_notify = on,
                     "reviewCount" => p.review_count = on,
                     "commentNotify" => p.comment_notify = on,
+                    "cleanMerged" => p.clean_merged = on,
                     _ => return,
                 }
                 p.save(&shared.store);
             }
             list_changed(&app);
-            if !["reviewNotify", "reviewCount", "commentNotify"].contains(&name.as_str()) {
+            if !["reviewNotify", "reviewCount", "commentNotify", "cleanMerged"].contains(&name.as_str()) {
                 find(&app);
             }
         }

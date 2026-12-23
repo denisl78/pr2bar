@@ -305,6 +305,13 @@ impl AppState {
         Removed { groups: vec![], prs: gone }
     }
 
+    /// The merged ones that can go. In a group they stay until all of it is merged: until then they show how far it is.
+    pub fn done(&self) -> Vec<String> {
+        let merged = |p: &TrackedPr| p.status() == Some(Status::Merged);
+        let whole = |id: &String| self.prs.iter().filter(|p| p.group_id.as_ref() == Some(id)).all(merged);
+        self.prs.iter().filter(|p| merged(p) && p.group_id.as_ref().is_none_or(whole)).map(|p| p.key.clone()).collect()
+    }
+
     /// Removes a group. Its pull requests are removed too, or kept without a group.
     pub fn remove_group(&mut self, id: &str, keep_prs: bool) -> Removed {
         let Some(pos) = self.groups.iter().position(|g| g.id == id) else { return Removed::default() };
