@@ -140,13 +140,18 @@ which the Merge button needs. To only follow merge requests, tick `read_api` ins
 
 ### Your pull requests, and the ones to review
 
-- **New ones of yours** show as one line above the list. Add them all, or choose. In Settings, pr2bar can add them by itself.
+- **New ones of yours** are added to the list by themselves. One that you take out isn't added again. To choose yourself, set
+  **When it finds one** to **Ask me first** in Settings: new ones then show as one line above the list.
 - **To review** lists open pull requests that ask for your review, the longest waiting first. After you ask for changes, one
   moves to "Waiting for the author", and it comes back when your review is asked for again.
 - **On GitHub** this covers everything your token can see, including requests to your teams.
 - **On GitLab** this covers every project your token can see. Ones you approved or reviewed disappear until you are asked again.
 - **On Bitbucket Cloud** your own are found in the workspaces of the repositories in your list. Reviews can only be asked
   for one repository at a time: pr2bar checks the ones in your list, and any you add in Settings.
+
+By default pr2bar finds every open one. To leave out old ones, set a number of days under **How far back** in Settings. It
+counts from when a pull request was opened or, for reviews on GitHub, from when you were asked. The ones already in your list
+stay.
 
 pr2bar looks every 10 minutes, and when you click Check now. With more than about 50 Bitbucket repositories it looks less
 often.

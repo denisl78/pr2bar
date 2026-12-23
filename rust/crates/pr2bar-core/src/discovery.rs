@@ -4,7 +4,7 @@
 use crate::changes::ChangeEvent;
 use crate::client::ServiceError;
 use crate::link::{PrLink, Service};
-use crate::models::{AppState, Timestamp};
+use crate::models::{AppState, Timestamp, now};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -108,6 +108,8 @@ pub struct Discovery {
     file: PathBuf,
     pub saved: Saved,
     pub problems: Vec<Problem>,
+    /// Show and tell only about ones from the last so many days. 0 for all.
+    pub days: u32,
 }
 
 fn by_since(a: &FoundPr) -> f64 {
@@ -118,21 +120,26 @@ impl Discovery {
     pub fn load(directory: impl Into<PathBuf>) -> Discovery {
         let file = directory.into().join("found.json");
         let saved = std::fs::read(&file).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-        Discovery { file, saved, problems: vec![] }
+        Discovery { file, saved, problems: vec![], days: 0 }
+    }
+
+    /// Older ones are still kept, so that a change of `days` shows at once and loses no choices.
+    fn is_recent(&self, pr: &FoundPr) -> bool {
+        self.days == 0 || pr.since.is_none_or(|t| t >= now() - f64::from(self.days) * 86400.0)
     }
 
     // What the page shows
 
     /// The user's own that aren't in the list, newest first.
     pub fn new_ones(&self) -> Vec<FoundPr> {
-        let mut out: Vec<FoundPr> = self.saved.mine.iter().filter(|p| !self.saved.known.contains(&p.key)).cloned().collect();
+        let mut out: Vec<FoundPr> = self.saved.mine.iter().filter(|p| !self.saved.known.contains(&p.key) && self.is_recent(p)).cloned().collect();
         out.sort_by(|a, b| by_since(b).total_cmp(&by_since(a)));
         out
     }
 
     /// Longest waiting first.
     pub fn reviews(&self) -> Vec<FoundPr> {
-        let mut out: Vec<FoundPr> = self.saved.reviews.iter().filter(|p| !self.saved.hidden.contains(&p.key)).cloned().collect();
+        let mut out: Vec<FoundPr> = self.saved.reviews.iter().filter(|p| !self.saved.hidden.contains(&p.key) && self.is_recent(p)).cloned().collect();
         out.sort_by(|a, b| by_since(a).total_cmp(&by_since(b)));
         out
     }
@@ -273,6 +280,7 @@ impl Discovery {
                 Some(Problem { host: host.clone(), text: error.message(service), needs_scope })
             })
             .collect();
+        asked.retain(|p| self.is_recent(p));
         asked
     }
 
