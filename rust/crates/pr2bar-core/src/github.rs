@@ -1,6 +1,7 @@
 //! github.com, GitHub Enterprise Cloud on ghe.com, and GitHub Enterprise Server.
 
 use crate::client::{Answer, Client, Credential, MergeAnswer, Result, ServiceError, header_f64, read_answer};
+use crate::discovery::{Findings, FoundPr, Search, service_date};
 use crate::json::arr;
 use crate::link::PrLink;
 use crate::models::{Snapshot, now};
@@ -40,6 +41,15 @@ static MORE_CHECKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "query($owner: String!, $name: String!, $number: Int!, $after: String) {{\n  repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ statusCheckRollup {{ {} }} }} }}\n}}",
         CONTEXTS.replace("first: 100", "first: 100, after: $after")
+    )
+});
+
+const FOUND: &str = r#"... on PullRequest { url title isDraft createdAt author { login ... on User { name } } viewerLatestReview { state }
+  timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 1) { nodes { ... on ReviewRequestedEvent { createdAt } } } }"#;
+
+static SEARCH: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "query($mine: String!, $asked: String!, $reviewed: String!) {{\n  mine: search(type: ISSUE, first: 50, query: $mine) {{ nodes {{ {FOUND} }} }}\n  asked: search(type: ISSUE, first: 50, query: $asked) {{ nodes {{ {FOUND} }} }}\n  reviewed: search(type: ISSUE, first: 50, query: $reviewed) {{ nodes {{ {FOUND} }} }}\n}}"
     )
 });
 
@@ -97,6 +107,51 @@ impl Client {
         // GitHub still answers when a token can't read some part, and lists what it left out.
         let hidden = errors.iter().any(|e| arr(&e["path"]).iter().any(|p| p.as_str() == Some("statusCheckRollup")));
         Ok((repo, hidden))
+    }
+
+    // Finding pull requests
+
+    pub(crate) fn github_discover(&self, host: &str, search: &Search) -> Result<Findings> {
+        let open = "is:pr is:open archived:false ";
+        let variables = json!({"mine": format!("{open}author:@me"), "asked": format!("{open}draft:false review-requested:@me"),
+                               "reviewed": format!("{open}reviewed-by:@me review:changes_requested")});
+        let (data, errors) = self.graphql(&SEARCH, variables, host, None, |_| {})?;
+        if data["mine"].is_null() {
+            return Err(github_problem(&errors));
+        }
+        let found = |list: &str, changes_asked: bool| -> Vec<FoundPr> {
+            arr(&data[list]["nodes"])
+                .iter()
+                .filter_map(|pr| {
+                    if changes_asked && pr["viewerLatestReview"]["state"].as_str() != Some("CHANGES_REQUESTED") {
+                        return None; // somebody else did
+                    }
+                    let asked = if list == "asked" { arr(&pr["timelineItems"]["nodes"]).first().and_then(|n| n["createdAt"].as_str()) } else { None };
+                    let author = pr["author"]["name"].as_str().filter(|n| !n.is_empty()).or(pr["author"]["login"].as_str());
+                    FoundPr::new(
+                        pr["url"].as_str(),
+                        host,
+                        pr["title"].as_str(),
+                        author,
+                        service_date(asked.or(pr["createdAt"].as_str())),
+                        pr["isDraft"].as_bool().unwrap_or(false),
+                        changes_asked,
+                    )
+                })
+                .collect()
+        };
+        let mut out = Findings::default();
+        if search.mine {
+            out.mine = found("mine", false);
+        }
+        if search.reviews {
+            // Asked again after changes: it's the user's turn.
+            let asked = found("asked", false);
+            let keys: Vec<String> = asked.iter().map(|p| p.key.clone()).collect();
+            out.reviews = asked;
+            out.reviews.extend(found("reviewed", true).into_iter().filter(|p| !keys.contains(&p.key)));
+        }
+        Ok(out)
     }
 
     // Merging

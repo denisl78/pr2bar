@@ -2,11 +2,12 @@
 //! (`Tests/mock_server.py`). One test, in order, like the original: each part builds on the one before.
 
 use pr2bar_core::changes::ChangeEvent;
-use pr2bar_core::client::{Client, Credential};
+use pr2bar_core::client::{Client, Credential, ServiceError};
+use pr2bar_core::discovery::{Discovery, Findings, FoundPr, Search};
 use pr2bar_core::refresher::{MergeOutcome, Refresher};
 use pr2bar_core::{AppState, Builds, PrLink, Service, Snapshot, Status, Store, TrackedPr};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::TcpStream;
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -328,6 +329,28 @@ fn checking_notifying_and_merging() {
     let labels: Vec<&str> = s.checks.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(labels, ["Conflicts", "Builds", "Failed builds", "Running builds"], "each build check has its own name");
     assert_eq!(s.checks[2].detail, None, "a passing check says nothing more");
+
+    // Bitbucket's merge checks have a small allowance of their own. Running out of it pauses only those.
+    w.add("https://bitbucket.org/acme/api/pull-requests/60", None);
+    w.mock.set(json!({format!("{P}1"): open_pr(), format!("{P}1/mergeability/checks"): {"values": [clean()]},
+        format!("{P}60"): open_pr(), format!("{P}60/mergeability/checks"): {"_code": 429}}));
+    let outcome = w.refresher.run(&w.store, false).unwrap();
+    assert_eq!(w.pr("requests/60").error.as_deref(), Some("Bitbucket asked to slow down. Checking again in a minute"), "a new one says why");
+    assert!(w.refresher.paused_until.lock().unwrap().is_empty(), "Bitbucket itself isn't paused");
+    assert!(outcome.check_again_in.is_some_and(|s| (60.0..=120.0).contains(&s)), "and the next check comes soon");
+    // While merge checks are paused, one that was checked before keeps its last status, without an error.
+    let before = w.pr("api/pull-requests/1").snapshot.unwrap().fetched_at;
+    w.edit(|s| s.prs.iter_mut().filter(|p| p.number == 1).for_each(|p| p.error = Some("an older error".into())));
+    w.run();
+    let one = w.pr("api/pull-requests/1");
+    assert_eq!((one.error, one.snapshot.map(|s| s.fetched_at)), (None, Some(before)), "left as it was, without an older error");
+    w.refresher.details_paused_until.lock().unwrap().clear();
+    w.mock.set(json!({format!("{P}60/mergeability/checks"): {"values": [clean()]}}));
+    w.run();
+    assert_eq!((w.pr("api/pull-requests/1").error, w.pr("requests/60").error), (None, None), "both checked after the pause");
+    w.edit(|s| {
+        s.remove(&["bitbucket.org/acme/api/pull-requests/60".to_string()]);
+    });
 
     // Errors keep the last known status
     w.mock.set(json!({format!("{P}1"): {"_code": 500}}));
@@ -654,4 +677,128 @@ fn checking_notifying_and_merging() {
         s.remove(&[second.clone()]);
     });
     assert_eq!(readiness(), [false, true], "taking it out of the list ends the wait");
+
+    // Finding pull requests
+    w.edit(|s| *s = AppState::default());
+    let ws = "/2.0/workspaces/acme/pullrequests/%7Bme%7D";
+    let listed = |repo: &str, n: u32, title: &str, by: &str, more: Value| {
+        let mut pr = json!({"title": title, "created_on": "2026-01-02T10:00:00.123456+00:00",
+            "author": {"display_name": by, "uuid": if by == "Me" { "{me}" } else { "{x}" }},
+            "links": {"html": {"href": format!("https://bitbucket.org/acme/{repo}/pull-requests/{n}")}}});
+        for (k, v) in more.as_object().unwrap() {
+            pr[k] = v.clone();
+        }
+        pr
+    };
+    let part = |state: Value, approved: bool| {
+        json!({"participants": [{"user": {"uuid": "{other}"}, "approved": true}, {"user": {"uuid": "{me}"}, "approved": approved, "state": state}]})
+    };
+    let look2 = Search { workspaces: vec!["acme".into()], repos: vec!["acme/api".into(), "acme/secret".into(), "acme/web".into()], ..Search::default() };
+    w.mock.set(json!({"/2.0/user": {"uuid": "{me}"},
+        ws: {"values": [listed("api", 1, "One", "Me", json!({})), listed("new", 2, "Two", "Me", json!({"draft": true}))]},
+        "/2.0/repositories/acme/api/pullrequests": {"values": [listed("api", 11, "Look at this", "Dana", part(Value::Null, false)),
+            listed("api", 12, "Approved by me", "Dana", part(Value::Null, true)), listed("api", 13, "Sent back", "Dana", part(json!("changes_requested"), false)),
+            listed("api", 14, "Draft", "Dana", json!({"draft": true})), listed("api", 15, "Mine", "Me", json!({}))]},
+        "/2.0/repositories/acme/secret/pullrequests": {"_code": 403}, "/2.0/repositories/acme/web/pullrequests": {"values": []}}));
+    let hits = c.discover(Service::Bitbucket, "bitbucket.org", &look2).unwrap();
+    assert_eq!(hits.mine.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["One", "Two"], "my Bitbucket pull requests");
+    assert_eq!(hits.mine.iter().map(|p| p.draft).collect::<Vec<_>>(), [false, true], "drafts are marked");
+    assert_eq!(hits.mine[0].since, Some(1767348000.0), "Bitbucket date");
+    assert_eq!(hits.reviews.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Look at this", "Sent back"], "not approved, draft or my own");
+    assert_eq!(hits.reviews.iter().map(|p| p.changes_asked).collect::<Vec<_>>(), [false, true], "whose turn it is");
+    let asked = w.mock.dump();
+    let decoded = |v: &Value| percent_encoding::percent_decode_str(v.as_str().unwrap()).decode_utf8().unwrap().into_owned();
+    assert_eq!(
+        decoded(&asked["query /2.0/repositories/acme/api/pullrequests"]),
+        "q=state=\"OPEN\" AND reviewers.uuid=\"{me}\"&fields=+values.participants&pagelen=50&page=1",
+        "only open ones that ask for me"
+    );
+    assert_eq!(asked[format!("query {ws}")], "state=OPEN&pagelen=50&page=1", "only my open ones");
+    // Bitbucket's /user/workspaces adds the workspaces that aren't in the list yet.
+    w.mock.set(json!({"/2.0/user/workspaces": {"values": [{"workspace": {"slug": "acme"}}, {"workspace": {"slug": "Other"}}]},
+        "/2.0/workspaces/other/pullrequests/%7Bme%7D": {"values": [{"title": "Elsewhere", "created_on": "2026-01-02T10:00:00Z",
+            "author": {"display_name": "Me"}, "links": {"html": {"href": "https://bitbucket.org/other/tools/pull-requests/3"}}}]}}));
+    let mine_only = Search { reviews: false, ..look2.clone() };
+    let titles_mine: Vec<String> = c.discover(Service::Bitbucket, "bitbucket.org", &mine_only).unwrap().mine.into_iter().map(|p| p.title).collect();
+    assert_eq!(titles_mine, ["One", "Two", "Elsewhere"], "every workspace of the user, each once");
+    w.mock.set(json!({"/2.0/user": {"_code": 403}}));
+    let refused = c.discover(Service::Bitbucket, "bitbucket.org", &look2).unwrap_err();
+    assert_eq!(refused.message(Service::Bitbucket), "To find your pull requests, the token also needs read:user:bitbucket");
+
+    let dd = "/rest/api/1.0/dashboard/pull-requests?state=OPEN&limit=100&role=";
+    let dc_pr = |n: u32, title: &str| {
+        json!({"title": title, "createdDate": 1767348000000i64, "author": {"user": {"displayName": "Dana"}},
+               "links": {"self": [{"href": format!("https://git.corp.io/projects/OPS/repos/deploy/pull-requests/{n}")}]}})
+    };
+    w.mock.set(json!({format!("{dd}AUTHOR"): {"values": [dc_pr(1, "Mine")]}, format!("{dd}REVIEWER&participantStatus=UNAPPROVED"): {"values": [dc_pr(2, "Look")]},
+        format!("{dd}REVIEWER&participantStatus=NEEDS_WORK"): {"values": [dc_pr(3, "Back")]}}));
+    let hits = c.discover(Service::Bitbucket, "git.corp.io", &Search::default()).unwrap();
+    assert_eq!(hits.mine.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["git.corp.io/projects/ops/repos/deploy/pull-requests/1"]);
+    assert_eq!(hits.reviews.iter().map(|p| p.changes_asked).collect::<Vec<_>>(), [false, true], "Data Center reviews");
+    assert_eq!(hits.mine[0].since, Some(1767348000.0), "Data Center date");
+
+    let node = |n: u32, title: &str, latest: Option<&str>, asked: Option<&str>, host: &str| {
+        json!({"url": format!("https://{host}/acme/web/pull/{n}"), "title": title, "isDraft": false, "createdAt": "2026-01-01T10:00:00Z",
+               "author": {"login": "dana", "name": "Dana"}, "viewerLatestReview": latest.map(|l| json!({"state": l})),
+               "timelineItems": {"nodes": asked.map(|a| vec![json!({"createdAt": a})]).unwrap_or_default()}})
+    };
+    let gh = "github.com";
+    let back = Some("CHANGES_REQUESTED");
+    w.mock.set(json!({"GQL search": {"data": {
+        "mine": {"nodes": [node(1, "Mine", None, None, gh), node(9, "Elsewhere", None, None, "evil.example")]},
+        "asked": {"nodes": [node(2, "Look", None, Some("2026-01-03T10:00:00Z"), gh), node(3, "Asked again", back, None, gh)]},
+        "reviewed": {"nodes": [node(3, "Asked again", back, None, gh), node(4, "Back", back, None, gh), node(5, "Somebody else did", Some("APPROVED"), None, gh)]}}}}));
+    let hits = c.discover(Service::Github, gh, &Search::default()).unwrap();
+    assert_eq!(hits.mine.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Mine"], "only links to the server that was asked");
+    assert_eq!(hits.reviews.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Look", "Asked again", "Back"]);
+    assert_eq!(hits.reviews.iter().map(|p| p.changes_asked).collect::<Vec<_>>(), [false, false, true], "GitHub: whose turn it is");
+    assert_eq!(hits.reviews[0].since, Some(1767434400.0), "waits since it was asked");
+    let searched = &w.mock.dump()["searched"];
+    assert_eq!(searched["asked"], "is:pr is:open archived:false draft:false review-requested:@me");
+    assert_eq!(searched["mine"], "is:pr is:open archived:false author:@me");
+
+    // What is kept between looks
+    let found_dir = tempfile::tempdir().unwrap();
+    let mut finds = Discovery::load(found_dir.path());
+    let services: BTreeMap<String, Service> = [("github.com".to_string(), Service::Github)].into();
+    let f = |n: u32, changes: bool| {
+        FoundPr::new(Some(&format!("https://github.com/acme/web/pull/{n}")), "github.com", Some(&format!("T{n}")), Some("Dana"), Some(n as f64), false, changes).unwrap()
+    };
+    let numbers = |list: Vec<FoundPr>| list.into_iter().map(|p| p.number).collect::<Vec<_>>();
+    let take = |finds: &mut Discovery, mine: Vec<FoundPr>, reviews: Vec<FoundPr>, tracked: Vec<FoundPr>| {
+        let results = [("github.com".to_string(), Ok(Findings { mine, reviews }))].into();
+        numbers(finds.take(&results, &services, &tracked.iter().map(|p| p.key.clone()).collect(), true))
+    };
+    finds.remember(&[f(1, false).key]);
+    assert!(take(&mut finds, vec![f(1, false), f(2, false), f(3, false)], vec![f(7, false)], vec![f(1, false)]).is_empty(), "the first look never notifies");
+    assert_eq!(numbers(finds.new_ones()), [3, 2], "new ones, newest first");
+    finds.ignore(&[f(2, false).key]);
+    assert_eq!(numbers(finds.new_ones()), [3], "ignored");
+    assert_eq!(take(&mut finds, vec![f(1, false), f(2, false), f(3, false)], vec![f(7, false), f(8, false)], vec![]), [8], "a new request notifies once");
+    assert_eq!(numbers(finds.new_ones()), [3], "one that was taken out of the list isn't offered again");
+    assert!(take(&mut finds, vec![f(1, false), f(2, false), f(3, false)], vec![f(7, false), f(8, false)], vec![]).is_empty(), "not twice");
+    finds.hide(&[f(7, false).key]);
+    assert_eq!(numbers(finds.waiting()), [8], "hidden");
+    assert!(take(&mut finds, vec![f(3, false)], vec![f(7, true), f(8, true)], vec![]).is_empty(), "my answer is quiet");
+    assert!(finds.waiting().is_empty(), "it's the author's turn");
+    assert_eq!(numbers(finds.reviews()), [8], "and shown as such");
+    assert_eq!(take(&mut finds, vec![f(3, false)], vec![f(8, false)], vec![]), [8], "asked again after changes");
+    assert!(finds.saved.hidden.is_empty() && finds.saved.known.is_empty(), "forgets choices about closed ones");
+    let offline: BTreeMap<String, Result<Findings, ServiceError>> = [("github.com".to_string(), Err(ServiceError::Offline))].into();
+    assert!(finds.take(&offline, &services, &BTreeSet::new(), true).is_empty());
+    assert_eq!(numbers(finds.waiting()), [8], "keeps what it knew");
+    assert_eq!(finds.problems.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["Can't reach GitHub"], "and says so");
+    assert_eq!(numbers(Discovery::load(found_dir.path()).waiting()), [8], "survives a restart");
+    finds.take(&BTreeMap::new(), &BTreeMap::new(), &BTreeSet::new(), true);
+    assert!(finds.saved.reviews.is_empty() && finds.saved.mine.is_empty(), "nothing left without an account");
+    assert_eq!(Discovery::events(&[f(8, false)]), [ChangeEvent { key: "github.com/acme/web/pull/8".into(), url: "https://github.com/acme/web/pull/8".into(),
+        title: "Review requested".into(), subtitle: "web #8".into(), body: "T8\nBy Dana".into() }]);
+    assert_eq!(titles(&Discovery::events(&(1..=5).map(|n| f(n, false)).collect::<Vec<_>>())), ["5 pull requests need your review"]);
+    finds.add_repo("other/tools");
+    let mut some = AppState::default();
+    some.add(&PrLink::find("https://bitbucket.org/Acme/api/pull-requests/1 https://bitbucket.org/Acme/api/pull-requests/2 https://github.com/a/b/pull/1"), None, None);
+    let plan = finds.search(&some, "bitbucket.org", true, true);
+    assert_eq!((plan.repos.clone(), plan.workspaces.clone()), (vec!["acme/api".to_string(), "other/tools".into()], vec!["acme".to_string(), "other".into()]));
+    let many = Search { repos: (1..=100).map(|n| format!("a/{n}")).collect(), ..Search::default() };
+    assert_eq!((Discovery::interval(&[plan]), Discovery::interval(&[many])), (600.0, 1200.0), "how often it looks");
 }

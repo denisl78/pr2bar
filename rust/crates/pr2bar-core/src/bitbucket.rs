@@ -1,6 +1,7 @@
 //! Bitbucket Cloud and Data Center.
 
 use crate::client::{Answer, Client, Credential, MergeAnswer, Result, ServiceError, read_answer};
+use crate::discovery::{Findings, FoundPr, Search, service_date};
 use crate::json::{arr, int};
 use crate::link::PrLink;
 use crate::models::{Builds, Snapshot};
@@ -44,12 +45,14 @@ impl Client {
         if !["OPEN", "DRAFT", "QUEUED"].contains(&pr["state"].as_str().unwrap_or("")) {
             return Ok(status::cloud(&pr, None, Builds::default()));
         }
-        let (checks, statuses) = std::thread::scope(|s| {
-            let checks = s.spawn(|| self.optional(&format!("{base}/mergeability/checks?pagelen=50"), &link.host));
-            let statuses = self.optional(&format!("{base}/statuses?pagelen=50"), &link.host);
-            (checks.join().unwrap_or(Err(ServiceError::Offline)), statuses)
-        });
-        let (checks, statuses) = (checks?, statuses?);
+        // One after the other: Bitbucket Cloud turns away bursts. Merge checks have a small allowance of their own:
+        // running out of it is no reason to stop asking about everything else.
+        let detail = |url: String| match self.optional(&url, &link.host) {
+            Err(ServiceError::RateLimited(wait)) => Err(ServiceError::DetailsLimited(wait.min(120.0))),
+            other => other,
+        };
+        let checks = detail(format!("{base}/mergeability/checks?pagelen=50"))?;
+        let statuses = detail(format!("{base}/statuses?pagelen=50"))?;
         let mut builds = Builds::default();
         for item in statuses.as_ref().map(|s| arr(&s["values"])).unwrap_or(&[]) {
             match item["state"].as_str().unwrap_or("") {
@@ -87,6 +90,112 @@ impl Client {
         let count = |key: &str| stats.as_ref().and_then(|s| int(&s[key])).unwrap_or(0) as u32;
         let builds = Builds { passed: count("successful"), failed: count("failed"), running: count("inProgress") };
         Ok(status::server(&pr, merge?.as_ref(), builds))
+    }
+
+    // Finding pull requests
+
+    pub(crate) fn cloud_discover(&self, search: &Search) -> Result<Findings> {
+        let host = "bitbucket.org";
+        let root = format!("{}/2.0", self.base_override.as_deref().unwrap_or("https://api.bitbucket.org"));
+        let me = match self.get(&format!("{root}/user"), host, None) {
+            Ok(user) => user["uuid"].as_str().map(str::to_string).ok_or(ServiceError::BadAnswer)?,
+            Err(ServiceError::NoAccess) => return Err(ServiceError::NeedsUserScope),
+            Err(e) => return Err(e),
+        };
+        // A repository or workspace that this token can't read is left out.
+        let pages = |url: &str| -> Result<Vec<serde_json::Value>> {
+            let mut all = vec![];
+            for page in 1..=4 {
+                let Some(part) = self.optional(&format!("{url}&pagelen=50&page={page}"), host)? else { break };
+                let items = arr(&part["values"]).to_vec();
+                let full = items.len() >= 50;
+                all.extend(items);
+                if !full {
+                    break;
+                }
+            }
+            Ok(all)
+        };
+        let found = |pr: &serde_json::Value, changes_asked: bool| {
+            FoundPr::new(
+                pr["links"]["html"]["href"].as_str(),
+                host,
+                pr["title"].as_str(),
+                pr["author"]["display_name"].as_str(),
+                service_date(pr["created_on"].as_str()),
+                pr["draft"].as_bool().unwrap_or(false),
+                changes_asked,
+            )
+        };
+        let mut out = Findings::default();
+        if search.mine {
+            // The workspaces of the list, and every other one the token may see. Bitbucket replaced /workspaces
+            // with /user/workspaces; a token without access to it still searches the list's workspaces.
+            let mut workspaces: Vec<String> = search.workspaces.clone();
+            if let Some(mine) = self.optional(&format!("{root}/user/workspaces?pagelen=100"), host)? {
+                for w in arr(&mine["values"]) {
+                    if let Some(slug) = w["workspace"]["slug"].as_str().map(str::to_lowercase) {
+                        if !workspaces.contains(&slug) {
+                            workspaces.push(slug);
+                        }
+                    }
+                }
+            }
+            for workspace in &workspaces {
+                let url = format!("{root}/workspaces/{}/pullrequests/{}?state=OPEN", self.escape(workspace), self.escape(&me));
+                out.mine.extend(pages(&url)?.iter().filter_map(|pr| found(pr, false)));
+            }
+        }
+        if search.reviews {
+            let query = self.escape(&format!("state=\"OPEN\" AND reviewers.uuid=\"{me}\""));
+            for repo in &search.repos {
+                let path = repo.split('/').map(|p| self.escape(p)).collect::<Vec<_>>().join("/");
+                for pr in pages(&format!("{root}/repositories/{path}/pullrequests?q={query}&fields=%2Bvalues.participants"))? {
+                    let mine = arr(&pr["participants"]).iter().find(|p| p["user"]["uuid"].as_str() == Some(&me));
+                    if pr["draft"].as_bool() == Some(true)
+                        || pr["author"]["uuid"].as_str() == Some(&me)
+                        || mine.is_some_and(|m| m["approved"].as_bool() == Some(true))
+                    {
+                        continue;
+                    }
+                    let changes = mine.is_some_and(|m| m["state"].as_str() == Some("changes_requested"));
+                    out.reviews.extend(found(&pr, changes));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn server_discover(&self, host: &str, search: &Search) -> Result<Findings> {
+        let root = self.base_override.clone().unwrap_or_else(|| format!("https://{host}{}", search.context_path));
+        let url = format!("{root}/rest/api/1.0/dashboard/pull-requests?state=OPEN&limit=100&role=");
+        let list = |role: &str, changes_asked: bool| -> Result<Vec<FoundPr>> {
+            let answer = self.get(&format!("{url}{role}"), host, None)?;
+            Ok(arr(&answer["values"])
+                .iter()
+                .filter_map(|pr| {
+                    FoundPr::new(
+                        arr(&pr["links"]["self"]).first().and_then(|l| l["href"].as_str()),
+                        host,
+                        pr["title"].as_str(),
+                        pr["author"]["user"]["displayName"].as_str(),
+                        int(&pr["createdDate"]).map(|ms| ms as f64 / 1000.0),
+                        pr["draft"].as_bool().unwrap_or(false),
+                        changes_asked,
+                    )
+                })
+                .collect())
+        };
+        let mut out = Findings::default();
+        if search.mine {
+            out.mine = list("AUTHOR", false)?;
+        }
+        if search.reviews {
+            out.reviews = list("REVIEWER&participantStatus=UNAPPROVED", false)?;
+            out.reviews.extend(list("REVIEWER&participantStatus=NEEDS_WORK", true)?);
+            out.reviews.retain(|p| !p.draft);
+        }
+        Ok(out)
     }
 
     // Merging

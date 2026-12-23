@@ -4,6 +4,7 @@
 mod bitbucket;
 pub mod changes;
 pub mod client;
+pub mod discovery;
 mod github;
 pub mod json;
 pub mod link;
