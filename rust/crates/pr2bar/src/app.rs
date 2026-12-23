@@ -2,10 +2,11 @@
 //!
 //! The page sends actions with `webkit.messageHandlers.app.postMessage`, which build.rs maps to the
 //! `message` command; the app answers by calling `app.update(...)`, `app.toast(...)` and so on in the page.
-//! Agent setup, opening sessions and updates are still to come.
+//! Opening sessions and updates are still to come.
 
 use crate::credentials::Credentials;
 use crate::{badge, notify};
+use pr2bar_core::agent_setup::{self, AgentSetup};
 use pr2bar_core::changes::ChangeEvent;
 use pr2bar_core::client::{Client, Credential, ServiceError};
 use pr2bar_core::discovery::{Discovery, Findings, Search};
@@ -104,6 +105,11 @@ struct Ui {
     find_again: bool,
     next_find: f64,
     undo_found: Option<UndoFound>,
+    /// None until the Settings page first asks.
+    agents: Option<Vec<agent_setup::Status>>,
+    busy_agents: BTreeSet<String>,
+    /// Set up since the app started, so not loaded there yet.
+    restart_agents: BTreeSet<String>,
 }
 
 fn shared(app: &AppHandle) -> Arc<Shared> {
@@ -607,7 +613,10 @@ fn push(app: &AppHandle) {
                    "needed": used.contains(&host), "email": saved.map(|c| c.email)})
         })
         .collect();
-    let refreshing = ui(&shared).refreshing;
+    let (refreshing, agents, busy_agents, restart_agents) = {
+        let ui = ui(&shared);
+        (ui.refreshing, ui.agents.clone(), ui.busy_agents.clone(), ui.restart_agents.clone())
+    };
     let p = prefs(&shared);
     let (found, reviews, repos, problems) = {
         let d = discovery(&shared);
@@ -617,7 +626,7 @@ fn push(app: &AppHandle) {
         "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": refreshing,
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
-        "agents": [], "busyAgents": [], "restartAgents": [], "update": null, "checkForUpdates": false,
+        "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": null, "checkForUpdates": false,
         "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "count": p.review_count},
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off,
     });
@@ -928,8 +937,14 @@ fn message(app: AppHandle, body: Value) {
         "openSession" => {
             run_js(&app, &format!("app.sessionProblem({}, {})", js(text("key")), js("Opening sessions isn't on Linux yet.")));
         }
-        // The settings page asks for these each time it opens.
-        "checkAgents" | "guideDone" => {}
+        "checkAgents" => check_agents(&app),
+        "setUpAgents" => {
+            let ids: Vec<String> = body.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+            change_agents(&app, ids, true);
+        }
+        "removeAgent" => change_agents(&app, vec![id.clone()], false),
+        // The guide asks for this when it closes. There is nothing to remember yet.
+        "guideDone" => {}
         _ => toast(&app, LATER, false),
     }
 }
@@ -983,5 +998,90 @@ fn save_credential(app: &AppHandle, host: String, email: String, token: String) 
             refresh(&app, false);
             find(&app);
         }
+    });
+}
+
+// Coding agents
+
+fn agent_setup() -> AgentSetup {
+    let home = dirs::home_dir().unwrap_or_default();
+    // A program replaced while it runs is "… (deleted)" on Linux.
+    let binary = std::env::current_exe().map(|p| p.display().to_string().trim_end_matches(" (deleted)").to_string()).unwrap_or_default();
+    AgentSetup {
+        claude: AgentSetup::claude_runner(home.clone()),
+        home,
+        binary,
+        instructions: INSTRUCTIONS.into(),
+        app_settings: AgentSetup::default_app_settings(),
+    }
+}
+
+/// Which agents are here, and what setting each up would change. Keeps what went wrong last time until the next attempt.
+fn check_agents(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let found = agent_setup().status();
+        let shared = shared(&app);
+        {
+            let mut ui = ui(&shared);
+            let before = ui.agents.take().unwrap_or_default();
+            ui.agents = Some(
+                found
+                    .into_iter()
+                    .map(|mut new| {
+                        if new.problem.is_none() && !new.todo.is_empty() {
+                            new.problem = before.iter().find(|b| b.id == new.id).and_then(|b| b.problem.clone());
+                        }
+                        new
+                    })
+                    .collect(),
+            );
+        }
+        push(&app);
+    });
+}
+
+fn change_agents(app: &AppHandle, ids: Vec<String>, adding: bool) {
+    let shared = shared(app);
+    let ids: Vec<String> = {
+        let mut ui = ui(&shared);
+        let ids: Vec<String> = ids.into_iter().filter(|id| !ui.busy_agents.contains(id)).collect();
+        ui.busy_agents.extend(ids.iter().cloned());
+        ids
+    };
+    if ids.is_empty() {
+        return;
+    }
+    push(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let setup = agent_setup();
+        let mut problems = BTreeMap::new();
+        for id in &ids {
+            let result = if adding { setup.set_up(id) } else { setup.remove(id) };
+            if let Err(e) = result {
+                problems.insert(id.clone(), e.message);
+            }
+        }
+        let found = setup.status();
+        {
+            let mut ui = ui(&shared);
+            for id in &ids {
+                ui.busy_agents.remove(id);
+                if adding && !problems.contains_key(id) {
+                    ui.restart_agents.insert(id.clone());
+                }
+            }
+            ui.agents = Some(
+                found
+                    .into_iter()
+                    .map(|mut s| {
+                        s.problem = problems.get(&s.id).cloned().or(s.problem);
+                        s
+                    })
+                    .collect(),
+            );
+        }
+        push(&app);
     });
 }

@@ -24,7 +24,7 @@ fn main() {
     html = html.replacen("default-src 'none';", "default-src 'none'; connect-src ipc: http://ipc.localhost;", 1);
     html = html.replacen("<script>", &format!("{BRIDGE}<script>"), 1);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
-        for (mac, here) in [("⌘V", "Ctrl+V"), ("your Mac's Keychain", "the system keyring"), ("this Mac", "this computer")] {
+        for (mac, here) in [("⌘V", "Ctrl+V"), ("your Mac's Keychain", "the system keyring"), ("this Mac", "this computer"), ("the number in the menu bar", "the number on the panel icon")] {
             html = html.replace(mac, here);
         }
     }
