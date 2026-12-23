@@ -311,8 +311,9 @@ impl AgentSetup {
             let _ = std::fs::remove_file(&copy);
             std::fs::copy(&target, &copy).map_err(failed)?;
         }
+        // Private from the start: these files can hold other tools' keys.
         let temporary = PathBuf::from(format!("{}.pr2bar-new", target.display()));
-        std::fs::write(&temporary, text).map_err(failed)?;
+        write_private(&temporary, text).map_err(failed)?;
         match permissions {
             Some(p) => std::fs::set_permissions(&temporary, p).map_err(failed)?,
             None => private(&temporary),
@@ -345,6 +346,16 @@ impl AgentSetup {
             run(&tool, arguments, &env, Duration::from_secs(30)).is_some_and(|(ok, _)| ok)
         })
     }
+}
+
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 #[cfg(unix)]
