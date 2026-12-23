@@ -133,6 +133,15 @@ fn standard(c: &Value, state: CheckState, blocking: bool, context: &Context) -> 
         } else if bad {
             detail = Some("Needs more approvals".into());
         }
+    } else if kind.contains("build") && kind.contains("fail") {
+        // Bitbucket also sends separate checks for failed and for running builds. Each says only its own part.
+        label = "Failed builds".into();
+        let failed = context.builds.failed;
+        detail = bad.then(|| if failed > 0 { plural(failed, "build") + " failed" } else { "Has failed builds".into() });
+    } else if kind.contains("build") && kind.contains("progress") {
+        label = "Running builds".into();
+        let running = context.builds.running;
+        detail = bad.then(|| if running > 0 { plural(running, "build") + " running" } else { "Builds still running".into() });
     } else if kind.contains("build") {
         label = "Builds".into();
         detail = context.build_text().or_else(|| bad.then(|| "Needs a passing build".into()));
@@ -493,7 +502,16 @@ fn open(checks: &[Check], draft: bool, conflict: bool, queued: bool, known: bool
     // Lacking merge rights doesn't make the pull request itself unready.
     let mine = |c: &&Check| c.label != "Your merge permission";
     let blockers: Vec<&Check> = checks.iter().filter(|c| c.blocking).filter(mine).collect();
-    let join = |list: &[&Check]| list.iter().map(|c| c.detail.clone().unwrap_or_else(|| c.label.clone())).collect::<Vec<_>>().join(" · ");
+    // Two checks can give the same reason, such as "1 build running": say it once.
+    let join = |list: &[&Check]| {
+        let mut parts: Vec<String> = vec![];
+        for text in list.iter().map(|c| c.detail.clone().unwrap_or_else(|| c.label.clone())) {
+            if !parts.contains(&text) {
+                parts.push(text);
+            }
+        }
+        parts.join(" · ")
+    };
 
     if draft {
         return (Status::Draft, "Draft".into());

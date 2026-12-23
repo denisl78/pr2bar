@@ -313,6 +313,22 @@ fn checking_notifying_and_merging() {
     );
     assert_eq!((s.status, s.summary.as_str()), (Status::Running, "In the merge queue"));
 
+    // Bitbucket's three build checks, as argo-manifest sends them while a build runs
+    let (s, _) = step(
+        open_pr(),
+        Some(vec![
+            clean(),
+            std_check("minimum_successful_builds", "FAILED", Value::Null, Value::Null),
+            std_check("failed_builds", "PASSED", Value::Null, Value::Null),
+            std_check("in_progress_builds", "FAILED", Value::Null, Value::Null),
+        ]),
+        builds(&["INPROGRESS"]),
+    );
+    assert_eq!(s.summary, "1 build running", "one reason, said once");
+    let labels: Vec<&str> = s.checks.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["Conflicts", "Builds", "Failed builds", "Running builds"], "each build check has its own name");
+    assert_eq!(s.checks[2].detail, None, "a passing check says nothing more");
+
     // Errors keep the last known status
     w.mock.set(json!({format!("{P}1"): {"_code": 500}}));
     w.run();
