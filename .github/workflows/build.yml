@@ -26,7 +26,7 @@ jobs:
         run: >
           dnf install -y --setopt=install_weak_deps=False git rust cargo python3
           webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel dbus-devel
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false   # no token left in .git/config for build scripts to find
       - uses: Swatinem/rust-cache@v2
@@ -39,7 +39,7 @@ jobs:
       - name: Make the .deb and .rpm packages
         working-directory: rust/crates/pr2bar
         run: cargo tauri build --bundles deb,rpm
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pr2bar-linux
           path: |
@@ -54,10 +54,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: pr2bar-linux
           path: packages
