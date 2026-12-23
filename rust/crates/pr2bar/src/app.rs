@@ -56,12 +56,14 @@ struct Prefs {
     comment_notify: bool,
     /// Count reviews in the number on the icon.
     review_count: bool,
+    /// Find only ones from the last so many days. 0 for all.
+    find_days: u32,
     scope_note_off: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: false, reviews: true, review_notify: true, comment_notify: true, review_count: false, scope_note_off: false }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, scope_note_off: false }
     }
 }
 
@@ -142,8 +144,10 @@ pub fn run(mut store: Store) -> ExitCode {
     let handled_request = store.read().ok().and_then(|s| s.refresh_requested_at);
     // The first search waits for the first check, so the two don't hit a server at the same time.
     let next_find = now() + 60.0;
-    let discovery = Mutex::new(Discovery::load(store.directory.clone()));
-    let prefs = Mutex::new(Prefs::load(&store));
+    let prefs = Prefs::load(&store);
+    let mut discovery = Discovery::load(store.directory.clone());
+    discovery.days = prefs.find_days;
+    let (discovery, prefs) = (Mutex::new(discovery), Mutex::new(prefs));
     let shared = Arc::new(Shared {
         store,
         credentials,
@@ -649,7 +653,7 @@ fn push(app: &AppHandle) {
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": null, "checkForUpdates": false,
-        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count},
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days},
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off,
     });
     run_js(app, &format!("app.update({model})"));
@@ -900,6 +904,17 @@ fn message(app: AppHandle, body: Value) {
             if !["reviewNotify", "reviewCount", "commentNotify"].contains(&name.as_str()) {
                 find(&app);
             }
+        }
+        "setFindDays" => {
+            let days = body.get("days").and_then(Value::as_u64).unwrap_or(0).min(3650) as u32;
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.find_days = days;
+                p.save(&shared.store);
+            }
+            discovery(&shared).days = days;
+            list_changed(&app);
         }
         "addRepo" => {
             let Some(repo) = Discovery::repo_in(&text("text")) else { return toast(&app, "That isn't a Bitbucket repository link.", false) };
