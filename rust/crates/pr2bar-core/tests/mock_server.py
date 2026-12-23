@@ -47,5 +47,6 @@ class H(BaseHTTPRequestHandler):
         if r is None: return self.out(404, {})
         if isinstance(r, list) and r and isinstance(r[0], dict) and "_next" in r[0]: r = r.pop(0) if len(r) > 1 else r[0]
         if isinstance(r, dict) and "_code" in r: return self.out(r["_code"], {}, r.get("_headers", {}))
-        self.out(200, r)
+        R["got " + p] = R.get("got " + p, 0) + 1
+        self.out(200, r, {"X-AUSERNAME": "me%40corp"} if p.startswith("/rest/") else {})
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

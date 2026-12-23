@@ -1,6 +1,7 @@
 //! Access to Bitbucket, GitHub and GitLab. Everything is a read, except `merge`, which runs only after the user confirms it.
 //! What each service needs is in bitbucket.rs, github.rs and gitlab.rs.
 
+use crate::comments::Comment;
 use crate::discovery::{Findings, Search};
 use crate::link::{PrLink, Service};
 use crate::models::Snapshot;
@@ -9,7 +10,8 @@ use reqwest::blocking::{Client as Http, RequestBuilder, Response};
 use reqwest::header::HeaderMap;
 use reqwest::redirect::Policy;
 use serde_json::Value;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// A token for one server.
@@ -92,6 +94,10 @@ pub struct Client {
     reads: Http,
     /// Changes are sent once, and never follow a redirect.
     writes: Http,
+    /// Per server: whose token it is, or None when the token may not say.
+    me: Mutex<HashMap<String, (Credential, Option<String>)>>,
+    /// Per pull request: what it looked like when its comments were read, so that they are read again only after a change.
+    comments: Mutex<HashMap<String, (String, Vec<Comment>)>>,
 }
 
 /// What may stay unencoded in one part of an address.
@@ -118,7 +124,7 @@ impl Client {
                 .build()
                 .expect("an HTTP client")
         };
-        Client { credential, base_override, retry_delay, reads: build(same_server), writes: build(Policy::none()) }
+        Client { credential, base_override, retry_delay, reads: build(same_server), writes: build(Policy::none()), me: Mutex::default(), comments: Mutex::default() }
     }
 
     // What the app asks for
@@ -181,7 +187,40 @@ impl Client {
         &self.writes
     }
 
+    /// Whose token this is, to leave out the user's own comments. Asked once per token.
+    pub(crate) fn me(&self, host: &str, ask: impl FnOnce() -> Result<Option<String>>) -> Option<String> {
+        let cred = self.credentials(host).ok()?;
+        if let Some((_, me)) = self.me.lock().unwrap().get(host).filter(|(c, _)| *c == cred) {
+            return me.clone();
+        }
+        let me = match ask() {
+            Ok(me) => me,
+            Err(ServiceError::NoAccess | ServiceError::NotFound) => None,
+            Err(_) => return None, // asked again next time
+        };
+        self.me.lock().unwrap().insert(host.into(), (cred, me.clone()));
+        me
+    }
+
+    /// Reads the comments when there are any and `stamp` changed. A failure never spoils the status: it gives None.
+    pub(crate) fn comments(&self, url: &str, count: i64, stamp: &Value, read: impl FnOnce() -> Option<Vec<Comment>>) -> Option<Vec<Comment>> {
+        if count == 0 {
+            return Some(vec![]);
+        }
+        let stamp = format!("{count} {stamp}");
+        if let Some((_, known)) = self.comments.lock().unwrap().get(url).filter(|(s, _)| *s == stamp) {
+            return Some(known.clone());
+        }
+        let new = crate::comments::newest(read()?);
+        self.comments.lock().unwrap().insert(url.into(), (stamp, new.clone()));
+        Some(new)
+    }
+
     pub(crate) fn get(&self, url: &str, host: &str, given: Option<&Credential>) -> Result<Value> {
+        self.get_with_headers(url, host, given).map(|(json, _)| json)
+    }
+
+    pub(crate) fn get_with_headers(&self, url: &str, host: &str, given: Option<&Credential>) -> Result<(Value, HeaderMap)> {
         let cred = match given {
             Some(c) => c.clone(),
             None => self.credentials(host)?,
@@ -191,8 +230,9 @@ impl Client {
         debug_log(url, status, response.headers());
         match status {
             200..=299 => {
+                let headers = response.headers().clone();
                 let json: Value = response.json().map_err(|_| ServiceError::BadAnswer)?;
-                if json.is_null() { Err(ServiceError::BadAnswer) } else { Ok(json) }
+                if json.is_null() { Err(ServiceError::BadAnswer) } else { Ok((json, headers)) }
             }
             401 => Err(ServiceError::BadCredential),
             403 => Err(ServiceError::NoAccess),

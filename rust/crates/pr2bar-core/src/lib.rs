@@ -4,6 +4,7 @@
 mod bitbucket;
 pub mod changes;
 pub mod client;
+pub mod comments;
 pub mod config_text;
 pub mod agent_setup;
 pub mod discovery;

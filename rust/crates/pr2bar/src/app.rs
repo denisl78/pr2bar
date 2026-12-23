@@ -52,6 +52,8 @@ struct Prefs {
     /// Look for pull requests that wait for the user's review.
     reviews: bool,
     review_notify: bool,
+    /// Tell about new comments on the pull requests in the list.
+    comment_notify: bool,
     /// Count reviews in the number on the icon.
     review_count: bool,
     scope_note_off: bool,
@@ -59,7 +61,7 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: false, reviews: true, review_notify: true, review_count: false, scope_note_off: false }
+        Prefs { find_mine: true, add_found: false, reviews: true, review_notify: true, comment_notify: true, review_count: false, scope_note_off: false }
     }
 }
 
@@ -479,15 +481,29 @@ pub(crate) fn refresh(app: &AppHandle, only_new: bool) {
         if let (true, Ok(outcome)) = (s.settings.notifications, &outcome) {
             notify_about(&app, &outcome.events);
         }
+        if let (true, Ok(outcome)) = (prefs(&shared).comment_notify, &outcome) {
+            notify_about(&app, &outcome.comments);
+        }
         if again { refresh(&app, false) } else { list_changed(&app) }
     });
 }
 
 fn notify_about(app: &AppHandle, events: &[ChangeEvent]) {
     let opener = app.clone();
+    let keys: BTreeMap<String, String> = events.iter().map(|e| (e.url.clone(), e.key.clone())).collect();
     notify::show(events, move |url| {
-        let _ = opener.opener().open_url(url, None::<&str>);
+        let _ = opener.opener().open_url(&url, None::<&str>);
+        if let Some(key) = keys.get(&url) {
+            mark_read(&opener, key);
+        }
     });
+}
+
+/// The user opened it, so its comments aren't new any more.
+fn mark_read(app: &AppHandle, key: &str) {
+    if state(app).prs.iter().any(|p| p.key == key && !p.unread().is_empty()) {
+        edit(app, |s| s.prs.iter_mut().filter(|p| p.key == key).for_each(|p| p.mark_read()));
+    }
 }
 
 // Finding pull requests
@@ -633,7 +649,7 @@ fn push(app: &AppHandle) {
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": null, "checkForUpdates": false,
-        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "count": p.review_count},
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count},
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off,
     });
     run_js(app, &format!("app.update({model})"));
@@ -725,8 +741,17 @@ fn message(app: AppHandle, body: Value) {
             if let Some(pr) = pr_url(&text("key")) {
                 hide(&app);
                 open_link(&app, &pr.url);
+                mark_read(&app, &pr.key);
             }
         }
+        "openComments" => {
+            if let Some(pr) = pr_url(&text("key")) {
+                hide(&app);
+                open_link(&app, pr.unread().first().map_or(&pr.url, |c| &c.url));
+                mark_read(&app, &pr.key);
+            }
+        }
+        "readComments" => mark_read(&app, &text("key")),
         "copyResume" => {
             if let Some(command) = pr_url(&text("key")).and_then(|p| p.session).and_then(|s| s.resume_command()) {
                 copy(&app, &command, "Copied. Paste it in a terminal.");
@@ -866,12 +891,13 @@ fn message(app: AppHandle, body: Value) {
                     "reviews" => p.reviews = on,
                     "reviewNotify" => p.review_notify = on,
                     "reviewCount" => p.review_count = on,
+                    "commentNotify" => p.comment_notify = on,
                     _ => return,
                 }
                 p.save(&shared.store);
             }
             list_changed(&app);
-            if name != "reviewNotify" && name != "reviewCount" {
+            if !["reviewNotify", "reviewCount", "commentNotify"].contains(&name.as_str()) {
                 find(&app);
             }
         }

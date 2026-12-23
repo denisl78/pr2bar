@@ -106,6 +106,7 @@ pub fn cloud(pr: &Value, mergeability: Option<&Value>, builds: Builds) -> Snapsh
         fetched_at: now(),
         head: s(&pr["source"]["commit"]["hash"]).map(str::to_string),
         merge_method: None,
+        comments: None,
     }
 }
 
@@ -234,6 +235,7 @@ pub fn server(pr: &Value, merge: Option<&Value>, builds: Builds) -> Snapshot {
         fetched_at: now(),
         head: s(&pr["fromRef"]["latestCommit"]).map(str::to_string),
         merge_method: None,
+        comments: None,
     }
 }
 
@@ -374,6 +376,7 @@ pub fn github(repo: &Value, nodes: &[Value], checks_hidden: bool) -> Snapshot {
         fetched_at: now(),
         head: s(&pr["headRefOid"]).map(str::to_string),
         merge_method: github_merge_method(repo),
+        comments: None,
     }
 }
 
@@ -577,6 +580,7 @@ pub fn gitlab(mr: &Value, approvals: Option<&Value>, reviewers: Option<&Value>) 
         fetched_at: now(),
         head: s(&mr["sha"]).map(str::to_string),
         merge_method: (mr["squash_on_merge"].as_bool() == Some(true)).then(|| "squash".into()),
+        comments: None,
     }
 }
 
