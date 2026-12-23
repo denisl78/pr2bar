@@ -59,6 +59,7 @@ final class Refresher {
         }
 
         try store.edit { state in
+            let waited = Set(state.prs.filter { state.blocker(of: $0) != nil }.map(\.key))
             for i in state.prs.indices {
                 guard let result = results[state.prs[i].key] else { continue }
                 // A merge finished while this check was under way: its answer is newer.
@@ -72,6 +73,15 @@ final class Refresher {
                 case .failure(let error):
                     state.prs[i].error = error.message(state.prs[i].service)
                 }
+            }
+            // "Ready to merge" comes only when it's its turn: when the one it waits for is merged.
+            outcome.events.removeAll { event in
+                event.title == "Ready to merge" && state.prs.contains { $0.key == event.key && state.blocker(of: $0) != nil }
+            }
+            for pr in state.prs where waited.contains(pr.key) && state.isReady(pr) && !outcome.events.contains(where: { $0.key == pr.key }) {
+                let first = state.prs.first { $0.key == pr.after }
+                outcome.events.append(ChangeEvent(key: pr.key, url: pr.url, title: "Ready to merge", subtitle: pr.label,
+                                                  body: [pr.snapshot?.title, first.map { "\($0.label) is merged" }].compactMap { $0 }.joined(separator: "\n")))
             }
             // Say so once when the last pull request of a group is merged.
             var announced = Set<String>()
@@ -90,9 +100,11 @@ final class Refresher {
     /// Merges one pull request, but only if it still is what the user confirmed:
     /// same newest commit, same target branch, and ready. Checks it again right before merging.
     func merge(key: String, head: String?, target: String) async throws -> MergeOutcome {
-        guard let pr = try store.read().prs.first(where: { $0.key == key }), let link = PRLink.find(in: pr.url).first else {
+        let state = try store.read()
+        guard let pr = state.prs.first(where: { $0.key == key }), let link = PRLink.find(in: pr.url).first else {
             return .stopped("It is no longer in the list")
         }
+        if let first = state.blocker(of: pr) { return .stopped("Not merged, \(first.label) has to be merged first") }
         do {
             let now = try await client.snapshot(for: link)
             try record(now, key: key)

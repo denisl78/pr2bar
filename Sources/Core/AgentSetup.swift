@@ -22,7 +22,7 @@ struct AgentSetup {
     /// Runs the `claude` command. Claude Code rewrites its own settings while it runs, so it has to make that change.
     var claude: ([String]) -> Bool
 
-    static let permissions = ["list_prs", "add_prs", "move_prs", "remove_prs", "link_session"].map { "mcp__pr2bar__" + $0 }
+    static let permissions = ["list_prs", "add_prs", "move_prs", "remove_prs", "link_session", "wait_for"].map { "mcp__pr2bar__" + $0 }
 
     // MARK: The agents
 

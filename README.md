@@ -4,9 +4,11 @@ Follow your Bitbucket and GitHub pull requests from the Mac menu bar: what's rea
 
 ![pr2bar in light and dark mode](docs/screenshot.png)
 
+- **Find** the pull requests you open, and see the ones that wait for your review
 - **Group** related pull requests by piece of work, even across repos and services
 - **See why** a pull request can't be merged: approvals, builds and checks, open tasks, conflicts
-- **Get notified** when a status changes
+- **Set the merge order** between pull requests, also across repos: the second waits until the first is merged
+- **Get notified** when a status changes or someone asks for your review
 - **Merge** from the menu bar, with a confirmation
 - **Jump back** to the coding session that created a pull request, in [Orca](https://github.com/stablyai/orca) or
   [T3 Code](https://github.com/pingdotgg/t3code)
@@ -41,8 +43,11 @@ Open the app, then Settings (the sliders icon).
 
 **Bitbucket Cloud:** create an API token *with scopes* at
 https://id.atlassian.com/manage-profile/security/api-tokens, choose Bitbucket, and tick
-`read:pullrequest:bitbucket` and `read:repository:bitbucket`. For the Merge button, also tick
+`read:pullrequest:bitbucket`, `read:repository:bitbucket` and `read:user:bitbucket`. For the Merge button, also tick
 `write:pullrequest:bitbucket`. Enter your Atlassian email and the token.
+
+The user permission is how pr2bar knows which pull requests are yours. Without it, everything works except finding them.
+Tokens made before version 1.8 may not have it, and a token's permissions can't be changed later, so create a new one.
 
 **Bitbucket Data Center:** paste any pull request link from your server first. Settings then shows a
 field for that server. Use an HTTP access token with read access, or write access to merge.
@@ -85,12 +90,31 @@ Rebuilding the app can make macOS ask once for Keychain access. Choose Always Al
 | --- | --- |
 | Blue arrow | Ready to merge |
 | Grey ring | Checks running, or in the merge queue |
+| Grey clock | Ready, but another pull request has to be merged first |
 | Amber bar | Blocked, with the reason |
 | Red triangle | Merge conflict |
 | Green tick | Merged |
 | Dashed ring | Draft |
 | Grey cross | Declined or closed |
 | Grey question mark | Bitbucket or GitHub couldn't say |
+
+### Your pull requests, and the ones to review
+
+- **New ones of yours** show as one line above the list. Add them all, or choose. In Settings, pr2bar can add them by itself.
+- **To review** lists open pull requests that ask for your review, the longest waiting first. After you ask for changes, one
+  moves to "Waiting for the author", and it comes back when your review is asked for again.
+- **On GitHub** this covers everything your token can see, including requests to your teams.
+- **On Bitbucket Cloud** your own are found in the workspaces of the repositories in your list. Reviews can only be asked
+  for one repository at a time: pr2bar checks the ones in your list, and any you add in Settings.
+
+pr2bar looks every 10 minutes, and when you click Check now. With more than about 50 Bitbucket repositories it looks less
+often.
+
+### Merge order
+
+Open the details of a pull request with the arrow on the right and pick another one under **Merge after**. Until that one is
+merged, the first shows as waiting, has no Merge button and isn't counted as ready. You get a notification when it's its
+turn. Bitbucket and GitHub don't know about this order, so it doesn't stop anyone from merging on their websites.
 
 ## Coding agents
 
@@ -105,7 +129,7 @@ In Settings, copy the Claude Code command or the JSON config for other tools. It
 
     claude mcp add --scope user pr2bar -- "/Applications/pr2bar.app/Contents/MacOS/pr2bar" --mcp
 
-Tools: `list_prs`, `add_prs`, `link_session`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
+Tools: `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
 The server only edits the list. It can't read your tokens or change anything on Bitbucket or GitHub.
 
 ### Open the session behind a pull request
@@ -131,7 +155,8 @@ add, group and remove pull requests by itself as it works.
 ## How it works
 
 - The app only reads from Bitbucket and GitHub, except when you confirm a merge. The MCP server can't merge.
-- Tokens are in the login Keychain. The list is in `~/Library/Application Support/pr2bar/prs.json`.
+- Tokens are in the login Keychain. The list is in `~/Library/Application Support/pr2bar/prs.json`, and what
+  pr2bar found is next to it in `found.json`.
 - Cloud merge checks come from Bitbucket's mergeability endpoint; Data Center ones from the `/merge` endpoint.
 - GitHub's status comes from its GraphQL API, in one request per check for most pull requests.
 - Once a day it asks GitHub for the newest version. You can turn that off in Settings.

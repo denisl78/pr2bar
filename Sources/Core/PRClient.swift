@@ -11,7 +11,7 @@ struct Credential {
 
 enum ServiceError: Error {
     case noCredential(String), badCredential, noAccess, notFound, rateLimited(TimeInterval), offline, server(Int), badAnswer
-    case missingScope, needsSSO
+    case missingScope, needsSSO, needsUserScope
     case mergeNeedsScope, mergeRefused(String), mergeUnclear
 
     func message(_ service: Service) -> String {
@@ -26,6 +26,7 @@ enum ServiceError: Error {
         case .server(let code): return "\(name) answered with error \(code)"
         case .badAnswer: return "\(name) sent an unexpected answer"
         case .missingScope: return "This token is missing the repo scope"
+        case .needsUserScope: return "To find your pull requests, the token also needs read:user:bitbucket"
         case .needsSSO: return "Authorize the token for this organization in GitHub's token settings (Configure SSO)"
         case .mergeNeedsScope:
             return "This token can't merge. It needs " + (service == .github ? "the repo scope" : "write:pullrequest:bitbucket")
@@ -77,6 +78,12 @@ final class PRClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     /// `head` is the commit the user confirmed.
     func merge(_ link: PRLink, head: String?) async throws -> MergeAnswer {
         link.service == .github ? try await githubMerge(link, head: head) : try await bitbucketMerge(link)
+    }
+
+    /// The user's open pull requests, and the ones that ask for their review.
+    func discover(_ service: Service, host: String, search: Search) async throws -> Findings {
+        if service == .github { return try await githubDiscover(host: host, search: search) }
+        return host == "bitbucket.org" ? try await cloudDiscover(search) : try await serverDiscover(host: host, search: search)
     }
 
     /// Tries a token. nil means it works.

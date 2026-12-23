@@ -14,8 +14,9 @@ class H(BaseHTTPRequestHandler):
     def graphql(self, asked):
         """GitHub answers every query at one address, so routes are named after what was asked. A list is answered one by one."""
         q, v = asked["query"], asked.get("variables", {})
-        key = "GQL viewer" if "viewer {" in q else "GQL enqueue" if "enqueuePullRequest" in q else "GQL %s/%s/%s%s" % (v["owner"], v["name"], v["number"], " " + v["after"] if "after" in v else "")
+        key = "GQL search" if "search(" in q else "GQL viewer" if "viewer {" in q else "GQL enqueue" if "enqueuePullRequest" in q else "GQL %s/%s/%s%s" % (v["owner"], v["name"], v["number"], " " + v["after"] if "after" in v else "")
         if key == "GQL enqueue": R.setdefault("merges", []).append([key, json.dumps(v)])
+        if key == "GQL search": R["searched"] = v
         R["asked " + key] = R.get("asked " + key, 0) + 1
         r = R.get(key, {"data": {"repository": None}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]})
         if isinstance(r, list): r = r.pop(0) if len(r) > 1 else r[0]
@@ -37,7 +38,8 @@ class H(BaseHTTPRequestHandler):
         if p == "/dump": return self.out(200, R)
         want = "Bearer dc" if p.startswith("/rest/") else CLOUD
         if self.headers.get("Authorization") != want: return self.out(401, {})
-        r = R.get(p)
+        if "?" in self.path: R["query " + p] = self.path.split("?", 1)[1]
+        r = R.get(self.path, R.get(p))
         if r is None: return self.out(404, {})
         if isinstance(r, dict) and "_code" in r: return self.out(r["_code"], {}, r.get("_headers", {}))
         self.out(200, r)

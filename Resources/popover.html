@@ -8,14 +8,14 @@
 :root {
   color-scheme: light dark;
   --text: rgba(0,0,0,.86); --second: rgba(0,0,0,.56); --faint: rgba(0,0,0,.32);
-  --line: rgba(0,0,0,.1); --hover: rgba(0,0,0,.055); --field: rgba(255,255,255,.6); --menu: #f7f7f8;
+  --line: rgba(0,0,0,.1); --hover: rgba(0,0,0,.055); --field: rgba(255,255,255,.6); --menu: #f7f7f8; --tab: #fff;
   --ready: #0a62cf; --running: #6b6b70; --blocked: #96590a; --conflict: #c22a1e; --merged: #1b7d36; --quiet: #6b6b70;
   --focus: #0a62cf; --cut: #fff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --text: rgba(255,255,255,.9); --second: rgba(255,255,255,.6); --faint: rgba(255,255,255,.34);
-    --line: rgba(255,255,255,.12); --hover: rgba(255,255,255,.08); --field: rgba(255,255,255,.08); --menu: #38383b;
+    --line: rgba(255,255,255,.12); --hover: rgba(255,255,255,.08); --field: rgba(255,255,255,.08); --menu: #38383b; --tab: rgba(255,255,255,.17);
     --ready: #64adff; --running: #a3a3a8; --blocked: #f1b14a; --conflict: #ff7569; --merged: #4fce6c; --quiet: #a3a3a8;
     --focus: #64adff; --cut: #1d1d1f;
   }
@@ -42,6 +42,12 @@ svg { display: block; flex: none; }
 .note { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--second); }
 .note span { flex: 1; }
 
+.tabs { display: flex; gap: 2px; margin-top: 8px; padding: 2px; border-radius: 7px; background: var(--hover); }
+.tabs button { flex: 1; height: 24px; border-radius: 5px; font-size: 12.5px; }
+.tabs button[aria-selected=true] { background: var(--tab); font-weight: 600; box-shadow: 0 0 0 .5px var(--line), 0 1px 2px rgba(0,0,0,.1); }
+.tabs .n { margin-left: 5px; color: var(--second); font-weight: 400; font-variant-numeric: tabular-nums; }
+#found { padding: 0 4px; gap: 12px; }
+
 /* list */
 #scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 #list { padding: 0 6px 6px; }
@@ -64,13 +70,14 @@ svg { display: block; flex: none; }
 .row { display: flex; align-items: flex-start; gap: 9px; padding: 5px 4px 6px 9px; border-radius: 7px; }
 .row:hover, .row:focus-within { background: var(--hover); }
 /* the branch line that ties a group's pull requests together */
-.pr:not(:last-child)::after { content: ""; position: absolute; left: 16.5px; top: 27px; bottom: -4px; width: 1px; background: var(--line); }
+.group:not(.loose) > .pr:not(:last-child)::after { content: ""; position: absolute; left: 16.5px; top: 27px; bottom: -4px; width: 1px; background: var(--line); }
 .mark { width: 16px; height: 16px; margin-top: 2px; }
 .main { flex: 1; min-width: 0; text-align: left; border-radius: 4px; }
 .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub { display: flex; gap: 6px; font-size: 11.5px; color: var(--second); white-space: nowrap; }
 .sub .num { flex: none; margin-left: -2px; margin-right: 2px; }
 .sub .repo { flex: 0 1 auto; min-width: 50px; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
+.sub .who2 { flex: 0 1 auto; min-width: 24px; max-width: 34%; overflow: hidden; text-overflow: ellipsis; }
 .sub .why { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .acts { display: none; align-items: center; }
 .row:hover .acts, .row:focus-within .acts { display: flex; }
@@ -83,7 +90,7 @@ svg { display: block; flex: none; }
 .problem .link { flex: none; }
 .done .title { color: var(--second); }
 .ready { color: var(--ready); } .running { color: var(--running); } .blocked { color: var(--blocked); }
-.conflict { color: var(--conflict); } .merged { color: var(--merged); } .draft, .declined, .unknown { color: var(--quiet); }
+.conflict { color: var(--conflict); } .merged { color: var(--merged); } .draft, .declined, .unknown, .waiting, .new { color: var(--quiet); }
 
 .checks { padding: 2px 10px 9px 34px; font-size: 12px; }
 .check { display: flex; gap: 7px; padding: 2.5px 0; align-items: flex-start; }
@@ -93,7 +100,9 @@ svg { display: block; flex: none; }
 .check.bad .det { color: var(--text); }
 .meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; padding-top: 7px; border-top: 1px solid var(--line); color: var(--second); font-size: 11.5px; }
 .meta .branch { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
-.meta select { max-width: 130px; }
+.meta select { max-width: 150px; }
+.meta.first { padding-bottom: 1px; } .meta.first + .meta { border: 0; padding-top: 0; }
+.meta .lab { flex: 1; }
 
 .sess { display: flex; gap: 14px; margin-top: 7px; font-size: 11.5px; }
 
@@ -172,6 +181,8 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
       <input id="paste" type="text" autocomplete="off" spellcheck="false" aria-label="Pull request links">
       <select id="target" aria-label="Group for new pull requests"></select>
     </div>
+    <div class="tabs" id="tabs" role="tablist" hidden></div>
+    <div class="note" id="found" hidden></div>
     <div class="note" id="note" hidden></div>
     <div class="note" id="unote" hidden></div>
   </div>
@@ -219,9 +230,12 @@ const MARK = {
   merged: `<circle cx="8" cy="8" r="7" fill="currentColor" stroke="none"/><path d="M5 8.3l2.1 2.1L11.2 6" ${cut}/>`,
   draft: `<circle cx="8" cy="8" r="6.2" stroke-dasharray="2.3 2.57"/>`,
   declined: `<circle cx="8" cy="8" r="6.2"/><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2"/>`,
+  waiting: `<circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.5"/>`,
+  review: `<path d="M1.2 8S3.7 3.6 8 3.6 14.8 8 14.8 8 12.3 12.4 8 12.4 1.2 8 1.2 8z"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/>`,
+  new: `<circle cx="8" cy="8" r="6.2" stroke-dasharray="2.3 2.57"/><path d="M8 5.4v5.2M5.4 8h5.2"/>`,
   unknown: `<circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.4c0-2.2 3.4-2.1 3.4-.1 0 1.3-1.7 1.4-1.7 2.6M8 11.2v.05"/>`,
 };
-const NAME = { ready: "Ready to merge", running: "Checks running", blocked: "Blocked", conflict: "Merge conflict", merged: "Merged", draft: "Draft", declined: "Declined", unknown: "Not checked" };
+const NAME = { ready: "Ready to merge", running: "Checks running", blocked: "Blocked", conflict: "Merge conflict", merged: "Merged", draft: "Draft", declined: "Declined", unknown: "Not checked", waiting: "Waiting for another pull request" };
 const CHECK = {
   pass: ["merged", '<path d="M3 6.4l2 2L9.2 4"/>'], fail: ["conflict", '<path d="M3.4 3.4l5.2 5.2M8.6 3.4L3.4 8.6"/>'],
   pending: ["running", '<circle cx="6" cy="6" r="2" fill="currentColor" stroke="none"/>'],
@@ -245,15 +259,31 @@ const expanded = new Set();
 let asking = null;                     // the merge waiting for its second click
 const merging = new Set(), mergeProblem = {};
 let renaming = null, inSettings = false, naming = false;
+let tab = "mine", choosing = false, authorOpen = true;   // the two lists on the main page
 let page = "settings", openStep = null, guideOffered = false;   // the other pages: settings and the first-run guide
 
 const SERVICE = { bitbucket: "Bitbucket", github: "GitHub" };
 const serviceOf = p => /\/pull\/\d+$/.test(p.url) ? "github" : "bitbucket";
 const nameOf = p => statusOf(p) === "declined" && serviceOf(p) === "github" ? "Closed" : NAME[statusOf(p)];
-const statusOf = p => p.snapshot?.status || "unknown";
-const ORDER = { ready: 0, conflict: 1, blocked: 2, running: 3, unknown: 4, draft: 5, merged: 6, declined: 7 };
-const inGroup = id => model.prs.filter(p => (p.groupID || "") === id)
-  .sort((a, b) => ORDER[statusOf(a)] - ORDER[statusOf(b)] || a.addedAt - b.addedAt);
+const labelOf = p => `${p.repo.split("/").pop()} #${p.number}`;
+const realStatus = p => p.snapshot?.status || "unknown";
+const isOver = p => ["merged", "declined"].includes(realStatus(p));
+// Merge order: the pull request this one still waits for.
+function blockerOf(p) {
+  const first = p.after && !isOver(p) && model.prs.find(o => o.key === p.after);
+  return first && realStatus(first) !== "merged" ? first : null;
+}
+const statusOf = p => realStatus(p) === "ready" && blockerOf(p) ? "waiting" : realStatus(p);
+const waitText = f => `Waiting for ${labelOf(f)}` + (realStatus(f) === "declined" ? `, which was ${nameOf(f).toLowerCase()}` : "");
+const ORDER = { ready: 0, conflict: 1, blocked: 2, running: 3, waiting: 3, unknown: 4, draft: 5, merged: 6, declined: 7 };
+function inGroup(id) {
+  const prs = model.prs.filter(p => (p.groupID || "") === id).sort((a, b) => ORDER[statusOf(a)] - ORDER[statusOf(b)] || a.addedAt - b.addedAt);
+  // One that waits comes right after the one it waits for.
+  const out = [], put = p => { if (out.includes(p)) return; out.push(p); prs.filter(o => blockerOf(o) === p).forEach(put); };
+  prs.filter(p => !prs.includes(blockerOf(p))).forEach(put);
+  prs.forEach(put);
+  return out;
+}
 
 function ago(t) {
   if (!t) return "Not checked yet";
@@ -263,7 +293,7 @@ function ago(t) {
 
 function prRow(p) {
   const s = p.snapshot, status = statusOf(p), open = expanded.has(p.key);
-  const why = p.error || (s ? s.summary : "Checking");
+  const why = p.error || (status === "waiting" ? waitText(blockerOf(p)) : s ? s.summary : "Checking");
   const repo = p.repo.split("/").pop();
   const row = h("div", { class: "row", draggable: "true",
       ondragstart: e => { e.dataTransfer.setData("text/plain", p.url); e.dataTransfer.setData("application/x-pr", p.key); e.dataTransfer.effectAllowed = "copyMove"; } },
@@ -313,12 +343,25 @@ function details(p) {
     (s?.checks || []).map(c => h("div", { class: "check" + (c.state === "fail" ? " bad" : "") },
       svg(12, 12, CHECK[c.state][1], c.state === "fail" && !c.blocking ? "blocked" : CHECK[c.state][0]),
       h("span", { class: "lab", dir: "auto" }, c.label), h("span", { class: "det", dir: "auto" }, c.detail || ""))),
-    h("div", { class: "meta", style: s?.checks?.length ? "" : "border:0;padding:0;margin:0" },
+    afterRow(p),
+    h("div", { class: "meta", style: s?.checks?.length || afterRow(p) ? "" : "border:0;padding:0;margin:0" },
       h("span", { class: "branch", title: s ? `${s.sourceBranch} into ${s.targetBranch}, by ${s.author}` : "" }, s ? `${s.sourceBranch} into ${s.targetBranch}, ${s.author}` : "No details yet"),
       groupSelect(p.groupID || "", v => send("move", { keys: [p.key], groupID: v }), "Group")),
     p.session && h("div", { class: "sess" },
       sessionApp(p) && h("button", { class: "link", onclick: () => send("openSession", { key: p.key }) }, `Open session in ${sessionApp(p)}`),
       p.session.claudeSession && h("button", { class: "link", onclick: () => send("copyResume", { key: p.key }) }, "Copy resume command")));
+}
+
+function afterRow(p) {
+  if (isOver(p)) return null;
+  const loops = o => { for (let k = o.after, n = 0; k && n < 99; n++) { if (k === p.key) return true; k = model.prs.find(x => x.key === k)?.after; } return false; };
+  const near = o => o.groupID === p.groupID ? 0 : 1;
+  const options = model.prs.filter(o => o !== p && (o === blockerOf(p) || !isOver(o)) && !loops(o)).sort((a, b) => near(a) - near(b) || a.addedAt - b.addedAt);
+  if (!options.length) return null;
+  const now = blockerOf(p)?.key || "";
+  return h("div", { class: "meta first" }, h("span", { class: "lab" }, "Merge after"),
+    h("select", { "aria-label": "Merge after", onchange: e => send("setAfter", { key: p.key, after: e.target.value }) },
+      h("option", { value: "" }, "Nothing"), options.map(o => h("option", { value: o.key, selected: o.key === now, title: o.snapshot?.title }, labelOf(o)))));
 }
 
 function groupSelect(value, onpick, label) {
@@ -387,19 +430,77 @@ function render() {
     $("target").value = target;
     $("paste").placeholder = "Paste pull request links";
   }
-  const list = $("list");
-  if (!model.prs.length && !model.groups.length) {
-    list.replaceChildren(h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Copy one or more pull request links and press ⌘V here. Bitbucket and GitHub are supported."));
+  const list = $("list"), split = hasReviews();
+  if (!split) tab = "mine";
+  renderTabs(split);
+  if (tab === "review") list.replaceChildren(...reviewList());
+  else if (!model.prs.length && !model.groups.length) {
+    list.replaceChildren(...foundList(), h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Copy one or more pull request links and press ⌘V here. Bitbucket and GitHub are supported."));
   } else {
-    list.replaceChildren(...model.groups.map(g => section(g.id, g)), ...(inGroup("").length ? [section("", null)] : []));
+    list.replaceChildren(...foundList(), ...model.groups.map(g => section(g.id, g)), ...(inGroup("").length ? [section("", null)] : []));
   }
   const missing = model.connections.find(c => !c.connected && c.needed);
   $("note").hidden = !missing;
   if (missing) $("note").replaceChildren(h("span", {}, `Add a token for ${missing.host} to see statuses.`), h("button", { class: "link", onclick: showSettings }, "Add token"));
+  const scope = !missing && tab === "mine" && model.scopeNote && model.findProblems?.find(x => x.needsScope);
+  if (scope) {
+    $("note").hidden = false;
+    $("note").replaceChildren(h("span", {}, "To find your Bitbucket pull requests, your token needs one more permission."), scopeLink(scope), h("button", { class: "link", onclick: () => send("hideScopeNote") }, "Not now"));
+  }
   updateNote();
   if (wasTyping) $("paste").focus();
   $("scroll").scrollTop = top;
   footer(); fit();
+}
+// The two lists: your own pull requests, and the ones that wait for your review
+const hasReviews = () => !!model.find?.reviews && model.connections.some(c => c.connected);
+const scopeLink = x => h("button", { class: "link", onclick: () => { editing[x.host] = true; showSettings(); } }, "Update token");
+const daysSince = t => { const a = new Date(t * 1000), b = new Date(); a.setHours(0, 0, 0, 0); b.setHours(0, 0, 0, 0); return Math.max(0, Math.round((b - a) / 864e5)); };
+function showTab(name) { tab = name; asking = null; $("scroll").scrollTop = 0; render(); }
+function renderTabs(split) {
+  const waiting = (model.reviews || []).filter(r => !r.changesAsked).length, focused = $("tabs").contains(document.activeElement);
+  const one = (name, text, count) => h("button", { role: "tab", "aria-selected": String(tab === name), tabindex: tab === name ? null : "-1", onclick: () => showTab(name),
+    onkeydown: e => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) showTab(name === "mine" ? "review" : "mine"); } }, text, h("span", { class: "n" }, String(count)));
+  $("tabs").hidden = !split;
+  $("tabs").replaceChildren(...(split ? [one("mine", "Mine", model.prs.length), one("review", "To review", waiting)] : []));
+  if (focused) $("tabs").querySelector("[aria-selected=true]")?.focus();
+  const found = model.found || [];
+  if (!found.length) choosing = false;
+  $("found").hidden = !found.length || tab !== "mine";
+  if (found.length) $("found").replaceChildren(h("span", {}, `${found.length} new pull request${found.length === 1 ? "" : "s"} of yours`),
+    h("button", { class: "link", "aria-expanded": String(choosing), onclick: () => { choosing = !choosing; render(); } }, choosing ? "Close" : "Choose"),
+    h("button", { class: "link", onclick: () => send("addFound", { keys: found.map(f => f.key), groupID: target }) }, found.length === 1 ? "Add" : "Add all"));
+}
+function foundRow(f, mark, color, parts, acts) {
+  return h("div", { class: "pr" }, h("div", { class: "row" }, h("span", { class: "mark " + color }, svg(16, 16, MARK[mark])),
+    h("button", { class: "main", title: `${f.title}\n${f.url}`, "aria-label": `${f.title}. Open in ${SERVICE[serviceOf(f)]}`, onclick: () => send("openFound", { key: f.key }) },
+      h("div", { class: "title", dir: "auto" }, f.title),
+      h("div", { class: "sub" }, h("span", { class: "repo" }, f.repo.split("/").pop()), h("span", { class: "num" }, `#${f.number}`), parts)), acts));
+}
+function foundList() {
+  if (!choosing || !model.found?.length) return [];
+  const opened = f => { const d = f.since ? daysSince(f.since) : null; return (f.draft ? "Draft, opened " : "Opened ") + (d === null ? "earlier" : d === 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`); };
+  return [h("div", { class: "group loose" }, h("div", { class: "ghead" }, h("span", { class: "name", style: "padding-left:3px" }, "New from you"), h("span", { class: "count" }, String(model.found.length)), h("span", { class: "fill" }),
+      h("button", { class: "link", style: "font-size:12px;margin-right:4px", onclick: () => send("ignoreFound", { keys: model.found.map(f => f.key) }) }, "Ignore all")),
+    model.found.map(f => foundRow(f, "new", "new", h("span", { class: "why" }, opened(f)), h("div", { class: "acts", style: "display:flex" },
+      h("button", { class: "btn merge", "aria-label": `Add ${f.title}`, onclick: () => send("addFound", { keys: [f.key], groupID: target }) }, "Add"), iconButton(I.close, "Ignore", () => send("ignoreFound", { keys: [f.key] }))))))];
+}
+function reviewList() {
+  const all = model.reviews || [], waiting = all.filter(r => !r.changesAsked), author = all.filter(r => r.changesAsked), out = [];
+  const row = r => {
+    const d = r.since ? daysSince(r.since) : 0;
+    return foundRow(r, r.changesAsked ? "blocked" : "review", r.changesAsked ? "blocked" : "ready", [r.author && h("span", { class: "who2", dir: "auto" }, r.author),
+      h("span", { class: "why" + (r.changesAsked || d >= 2 ? " blocked" : "") }, r.changesAsked ? "You asked for changes" : d === 0 ? "Waiting since today" : d === 1 ? "Waiting since yesterday" : `Waiting ${d} days`)],
+      h("div", { class: "acts" }, h("button", { class: "btn merge", onclick: () => send("openFound", { key: r.key }) }, "Open"), iconButton(I.close, "Hide", () => send("hideReview", { keys: [r.key] }))));
+  };
+  for (const x of model.findProblems || []) out.push(h("div", { class: "note", style: "margin:2px 10px 8px" }, h("span", {}, x.needsScope ? "To find Bitbucket reviews, your token needs one more permission: read:user:bitbucket." : `${x.text}. Showing what was found before.`), x.needsScope && scopeLink(x)));
+  if (waiting.length) out.push(h("div", { class: "group loose" }, waiting.map(row)));
+  else if (!out.length || author.length) out.push(h("div", { class: "empty" }, h("b", {}, "Nothing to review"),
+    model.connections.some(c => c.host === "bitbucket.org" && c.connected) && h("span", {}, "On Bitbucket, pr2bar checks the repositories in your list. ", h("button", { class: "link", onclick: showSettings }, "Add more"))));
+  if (author.length) out.push(h("div", { class: "group loose" }, h("div", { class: "ghead" },
+    h("button", { class: "chev" + (authorOpen ? " open" : ""), "aria-expanded": String(authorOpen), "aria-label": "Waiting for the author", onclick: () => { authorOpen = !authorOpen; render(); } }, I.chev()),
+    h("span", { class: "name" }, "Waiting for the author"), h("span", { class: "count" }, String(author.length))), authorOpen && author.map(row)));
+  return out;
 }
 function updateParts(u) {
   if (u.installing) return [h("span", {}, "Updating. pr2bar reopens by itself in a minute.")];
@@ -415,7 +516,7 @@ function updateNote() {
 function footer() {
   const merged = model.prs.filter(p => statusOf(p) === "merged").length;
   $("foot").replaceChildren(...[h("span", { class: "fill" }, model.refreshing ? "Checking" : ago(model.lastRefresh)),
-    !inSettings && merged > 0 && h("button", { class: "link", onclick: () => send("clearMerged") }, `Clear ${merged} merged`),
+    !inSettings && tab === "mine" && merged > 0 && h("button", { class: "link", onclick: () => send("clearMerged") }, `Clear ${merged} merged`),
     !inSettings && iconButton(I.sync, "Check now", () => send("refresh"), model.refreshing ? "busy" : ""),
     !inSettings && iconButton(I.gear, "Settings", showSettings),
     inSettings && h("button", { class: "link", onclick: () => send("quit") }, "Quit pr2bar")].filter(Boolean));
@@ -434,7 +535,7 @@ const noLinks = text => /\/merge_requests\/\d+/i.test(text)
 function setTarget(id) { target = id; naming = false; render(); }
 function add(text) {
   if (inSettings) openStep = null;
-  if (hasLinks(text)) { send("add", { text, groupID: target }); $("paste").value = ""; return true; }
+  if (hasLinks(text)) { tab = "mine"; send("add", { text, groupID: target }); $("paste").value = ""; return true; }
   return false;
 }
 $("paste").addEventListener("keydown", e => {
@@ -497,7 +598,7 @@ function account(c) {
   const help = github
     ? [h("p", {}, "Create a classic token with the ", h("code", {}, "repo"), " scope, which is already ticked on that page. If your organization uses single sign-on, click Configure SSO next to the new token and authorize it."),
        h("p", {}, "A fine-grained token works too, but GitHub doesn't let those read all check results.")]
-    : [c.cloud ? h("p", {}, "Create an API token with scopes for Bitbucket and tick ", h("code", {}, "read:pullrequest:bitbucket"), " and ", h("code", {}, "read:repository:bitbucket"), ". For the Merge button, also tick ", h("code", {}, "write:pullrequest:bitbucket"), ".")
+    : [c.cloud ? h("p", {}, "Create an API token with scopes for Bitbucket and tick ", h("code", {}, "read:pullrequest:bitbucket"), ", ", h("code", {}, "read:repository:bitbucket"), " and ", h("code", {}, "read:user:bitbucket"), ". For the Merge button, also tick ", h("code", {}, "write:pullrequest:bitbucket"), ".")
             : h("p", {}, "In Bitbucket, open your profile, then Manage account, HTTP access tokens. Read access is enough to track, and write access lets you merge.")];
   return h("div", { class: "acct", "data-host": c.host }, head, help,
     email, token, problems[c.host] && h("div", { class: "err", role: "alert" }, problems[c.host]),
@@ -550,7 +651,9 @@ function renderGuide() {
     step(1, "Connect your coding agents", model.agents?.length ? "Your agents are connected" : "No coding agents on this Mac", () => [h("p", {}, "They can then add the pull requests they create by themselves. Each file is backed up first."), ...agentList(), next(1)]),
     step(2, "Add your first pull request", "You're tracking pull requests", () => {
       const field = h("input", { class: "in", placeholder: "Paste a pull request link", "aria-label": "Pull request link", onkeydown: e => { if (e.key === "Enter" && !add(field.value)) app.toast(noLinks(field.value)); } });
-      return [h("p", {}, "Copy a link, or a whole message with several, and press ⌘V."), field];
+      const found = model.found || [];
+      return [found.length > 0 && h("div", { class: "note", style: "margin:2px 0 8px" }, h("span", {}, `pr2bar found ${found.length} of yours.`), h("button", { class: "btn", onclick: () => send("addFound", { keys: found.map(f => f.key), groupID: "" }) }, found.length === 1 ? "Add it" : "Add all")),
+        h("p", {}, "Copy a link, or a whole message with several, and press ⌘V."), field].filter(Boolean);
     }),
     h("div", { class: "sec" }, toggle("Open pr2bar at login", model.launchAtLogin, "setLogin"),
       h("div", { class: "opt" }, h("span", {}, "Get a notification when a status changes"), h("button", { class: "btn", onclick: () => send("testNotification") }, "Send a test")),
@@ -560,12 +663,30 @@ function renderGuide() {
 }
 const blockedNote = () => h("p", {}, "macOS is blocking notifications for this app. ", h("button", { class: "link", onclick: () => send("openNotificationSettings") }, "Open System Settings"));
 
+function findSettings() {
+  const f = model.find || {}, flip = (label, name, key) => h("label", { class: "opt" }, h("span", {}, label), h("input", { type: "checkbox", checked: !!f[key], onchange: e => send("setFind", { name, on: e.target.checked }) }));
+  const scope = model.findProblems?.find(x => x.needsScope);
+  const field = h("input", { class: "in", style: "margin:6px 0 0", placeholder: "Paste a repository link", "aria-label": "Bitbucket repository link",
+    onkeydown: e => { if (e.key === "Enter" && field.value.trim()) { const text = field.value; field.blur(); send("addRepo", { text }); } } });
+  return [h("div", { class: "sec" }, h("h2", {}, "Your pull requests"), h("p", {}, "pr2bar looks for open ones you created."),
+      scope && h("div", { class: "err", role: "alert" }, scope.text + ". "),
+      flip("Find my pull requests", "findMine", "mine"),
+      f.mine && h("label", { class: "opt" }, h("span", {}, "When it finds one"), h("select", { onchange: e => send("setFind", { name: "addFound", on: e.target.value === "add" }) },
+        h("option", { value: "ask", selected: !f.add }, "Ask me first"), h("option", { value: "add", selected: !!f.add }, "Add it")))),
+    h("div", { class: "sec" }, h("h2", {}, "To review"), h("p", {}, "Open pull requests that ask for your review and don't have it yet."),
+      flip("Show what's waiting for my review", "reviews", "reviews"),
+      f.reviews && [flip("Notify me when someone asks", "reviewNotify", "notify"), flip("Add them to the number in the menu bar", "reviewCount", "count")]),
+    (f.mine || f.reviews) && model.connections.some(c => c.host === "bitbucket.org" && c.connected) && h("div", { class: "sec" }, h("h2", {}, "Bitbucket repositories to check"),
+      h("p", {}, "Bitbucket can only be asked for reviews one repository at a time. Repositories in your list are checked already."),
+      (model.repos || []).map(r => h("div", { class: "opt", style: "min-height:24px" }, h("span", {}, r), iconButton(I.close, `Remove ${r}`, () => send("removeRepo", { id: r })))), field)].filter(Boolean);
+}
 function renderSettings() {
   if (page === "guide") return renderGuide();
   const st = model.settings;
   $("shead").replaceChildren(iconButton(I.back, "Back", hideSettings), "Settings");
   $("sbody").replaceChildren(
     h("div", { class: "sec" }, h("h2", {}, "Accounts"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes on Bitbucket or GitHub unless you confirm a merge."), model.connections.map(account)),
+    ...(model.connections.some(c => c.connected) ? findSettings() : []),
     h("div", { class: "sec" }, h("h2", {}, "Coding agents"),
       h("p", {}, "Let them add, move and remove pull requests here. Each file is backed up before it changes."),
       agentList(), h("p", { style: "margin:10px 0 0" }, "For another tool, set it up by hand:"), otherAgents()),

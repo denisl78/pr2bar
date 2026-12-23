@@ -37,6 +37,9 @@ Keep it up to date without asking me.
 **When you decline or delete a PR:** call `remove_prs` with its link.
 Don't remove merged PRs. The app marks those by itself.
 
+**When one PR must be merged before another** (such as infrastructure before the service that uses it):
+call `wait_for`. Set an order only when it matters.
+
 **When you replace a PR with a new one:** add the new one to the same group and remove the old one.
 
 **Grouping:**
@@ -69,7 +72,8 @@ Merge this into `~/.claude/settings.json`. The bulk and group-changing tools are
       "mcp__pr2bar__add_prs",
       "mcp__pr2bar__link_session",
       "mcp__pr2bar__move_prs",
-      "mcp__pr2bar__remove_prs"
+      "mcp__pr2bar__remove_prs",
+      "mcp__pr2bar__wait_for"
     ]
   }
 }

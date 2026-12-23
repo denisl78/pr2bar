@@ -11,6 +11,9 @@ Keep it up to date without asking me.
 **When you decline or delete a PR:** call `remove_prs` with its link.
 Don't remove merged PRs. The app marks those by itself.
 
+**When one PR must be merged before another** (such as infrastructure before the service that uses it):
+call `wait_for`. Set an order only when it matters.
+
 **When you replace a PR with a new one:** add the new one to the same group and remove the old one.
 
 **Grouping:**

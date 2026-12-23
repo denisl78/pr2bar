@@ -36,7 +36,7 @@ final class MCPServer {
             let asked = params["protocolVersion"] as? String ?? ""
             return ok(["protocolVersion": known.contains(asked) ? asked : known.last!,
                        "capabilities": ["tools": [String: Any]()],
-                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.7.0"],
+                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.8.0"],
                        "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Bitbucket and GitHub are supported. After opening a pull request for the user, offer to add it with add_prs."])
         case "ping": return ok([:])
         case "tools/list": return ok(["tools": Self.tools])
@@ -92,6 +92,9 @@ final class MCPServer {
         tool("link_session", "Link to this session",
              "Connect tracked pull requests to this coding session, so the user can open it from the app. add_prs already does this for new ones; use this only for pull requests that were tracked before, when this session is the one that works on them.",
              ["links": links], required: ["links"]),
+        tool("wait_for", "Wait for another pull request",
+             "Say that one tracked pull request must be merged after another, also across repos and groups. Until the other is merged, the app shows it as waiting and offers no Merge button. Leave after empty to undo it. This never merges anything.",
+             ["link": string("The pull request that has to wait."), "after": string("The pull request to merge first, or empty for no order.")], required: ["link", "after"]),
         tool("remove_prs", "Remove pull requests", "Stop tracking pull requests. Nothing changes in Bitbucket or GitHub.",
              ["links": links], required: ["links"], destructive: true),
         tool("move_prs", "Move pull requests", "Move tracked pull requests to a group, created if needed. Leave group empty to ungroup them.",
@@ -161,6 +164,19 @@ final class MCPServer {
                 var out: [String: Any] = ["linked": keys.count, "opens_in": session.appName ?? "a terminal, with a copied command"]
                 if !missing.isEmpty { out["not_tracked"] = missing }
                 return out
+            }
+
+        case "wait_for":
+            return try store.edit { state in
+                func one(_ key: String) throws -> String {
+                    let keys = state.keys(matching: string(key))
+                    guard let found = keys.first else { throw ToolError(message: "Not tracked: \(string(key)). Add it with add_prs first.") }
+                    guard keys.count == 1 else { throw ToolError(message: "\(string(key)) matches more than one pull request. Give the full link.") }
+                    return found
+                }
+                let key = try one("link"), first = string("after").isEmpty ? nil : try one("after")
+                guard state.setAfter(key, first) else { throw ToolError(message: "They would end up waiting for each other.") }
+                return ["link": string("link"), "after": first.map { k in state.prs.first { $0.key == k }?.url ?? k } ?? "nothing"]
             }
 
         case "remove_prs":
@@ -251,6 +267,7 @@ final class MCPServer {
                         }
                     }
                 } else if pr.error == nil { out["status"] = "not checked yet" }
+                if let first = state.blocker(of: pr) { out["waiting_for"] = first.url; out["can_merge"] = false }
                 if let e = pr.error { out["error"] = e }
                 if let linked = pr.session { out["session_linked"] = linked == session ? "this session" : "another session" }
                 return out

@@ -16,6 +16,7 @@ CONNECT BITBUCKET
 2. Click Create a token. Create an API token with scopes, choose Bitbucket, and tick:
      read:pullrequest:bitbucket
      read:repository:bitbucket
+     read:user:bitbucket
      write:pullrequest:bitbucket   (only if you want the Merge button)
 3. Enter your Atlassian email and the token.
 4. Copy a pull request link and press Command-V in the app.

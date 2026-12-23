@@ -91,6 +91,43 @@ extension PRClient {
         return .badAnswer
     }
 
+    // MARK: Finding pull requests
+
+    static let githubSearch = """
+    query($mine: String!, $asked: String!, $reviewed: String!) {
+      mine: search(type: ISSUE, first: 50, query: $mine) { nodes { \(githubFound) } }
+      asked: search(type: ISSUE, first: 50, query: $asked) { nodes { \(githubFound) } }
+      reviewed: search(type: ISSUE, first: 50, query: $reviewed) { nodes { \(githubFound) } }
+    }
+    """
+    private static let githubFound = """
+    ... on PullRequest { url title isDraft createdAt author { login ... on User { name } } viewerLatestReview { state }
+      timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 1) { nodes { ... on ReviewRequestedEvent { createdAt } } } }
+    """
+
+    func githubDiscover(host: String, search: Search) async throws -> Findings {
+        let open = "is:pr is:open archived:false "
+        let (data, errors) = try await graphQL(Self.githubSearch, ["mine": open + "author:@me", "asked": open + "draft:false review-requested:@me",
+                                                                    "reviewed": open + "reviewed-by:@me review:changes_requested"], host: host)
+        guard data["mine"].exists else { throw Self.githubProblem(errors) }
+        func found(_ list: String, changesAsked: Bool = false) -> [FoundPR] {
+            data[list]["nodes"].array.compactMap { pr in
+                if changesAsked, pr["viewerLatestReview"]["state"].string != "CHANGES_REQUESTED" { return nil }   // somebody else did
+                let asked = list == "asked" ? pr["timelineItems"]["nodes"].array.first?["createdAt"].string : nil
+                return FoundPR(link: pr["url"].string, host: host, title: pr["title"].string,
+                               author: pr["author"]["name"].string.flatMap { $0.isEmpty ? nil : $0 } ?? pr["author"]["login"].string,
+                               since: serviceDate(asked ?? pr["createdAt"].string), draft: pr["isDraft"].bool ?? false, changesAsked: changesAsked)
+            }
+        }
+        var out = Findings()
+        if search.mine { out.mine = found("mine") }
+        if search.reviews {
+            let asked = found("asked"), keys = Set(asked.map(\.key))   // asked again after changes: it's the user's turn
+            out.reviews = asked + found("reviewed", changesAsked: true).filter { !keys.contains($0.key) }
+        }
+        return out
+    }
+
     // MARK: Merging
 
     /// Merges the way GitHub's own button would for this person, or joins the branch's merge queue.
