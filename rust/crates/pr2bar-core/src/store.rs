@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 /// The locks are `flock` on macOS and Linux, the same as the Swift app takes, so both can share the folder.
 pub struct Store {
     pub directory: PathBuf,
-    /// Held for as long as the app runs.
-    running: Option<File>,
+    /// Lock files held for as long as this store exists.
+    held: Vec<File>,
 }
 
 impl Store {
@@ -31,7 +31,7 @@ impl Store {
     pub fn open(directory: impl Into<PathBuf>) -> io::Result<Store> {
         let directory = directory.into();
         fs::create_dir_all(&directory)?;
-        Ok(Store { directory, running: None })
+        Ok(Store { directory, held: Vec::new() })
     }
 
     /// Before version 1.3 the app was called PR Tracker. Its folder is taken over the first time,
@@ -101,13 +101,19 @@ impl Store {
     }
 
     /// Held for as long as the app runs. Returns false if another copy already holds it.
+    /// The MCP server then waits briefly for the app to check what an agent adds.
     pub fn claim_running(&mut self) -> bool {
-        let Ok(file) = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(self.running_path()) else {
+        self.claim(".running")
+    }
+
+    /// Holds a lock file in the folder for as long as this store exists. Returns false if another process holds it.
+    pub fn claim(&mut self, name: &str) -> bool {
+        let Ok(file) = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(self.directory.join(name)) else {
             return true;
         };
         match file.try_lock() {
             Ok(()) => {
-                self.running = Some(file);
+                self.held.push(file);
                 true
             }
             Err(_) => false,
