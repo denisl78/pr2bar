@@ -11,30 +11,60 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: macos-15-intel   # builds for both Apple silicon and Intel
+  linux:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:43
+    # Read only: the build runs code from hundreds of crates.
     permissions:
-      contents: write   # to publish the release for a version tag
+      contents: read
+    defaults:
+      run:
+        working-directory: rust
     steps:
-      - uses: actions/checkout@v4
-      - name: Test
-        run: bash Tests/run.sh
-      - name: Test an update from the app
-        run: bash Tests/update.sh
-      - name: Make the disk image
-        run: bash make-dmg.sh || { cat dmg.log; exit 1; }
-      - name: Show build details
-        run: cat dmg.log
-      - uses: actions/upload-artifact@v4
+      - name: Install Rust and the libraries
+        working-directory: /   # rust/ isn't there before the checkout
+        run: >
+          dnf install -y --setopt=install_weak_deps=False git rust cargo python3
+          webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel dbus-devel
+      - uses: actions/checkout@v7
         with:
-          name: pr2bar
-          path: pr2bar-*.dmg
-      - name: Attach the disk image to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+          persist-credentials: false   # no token left in .git/config for build scripts to find
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Test
+        run: cargo test --locked
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Make the .deb and .rpm packages
+        working-directory: rust/crates/pr2bar
+        run: cargo tauri build --bundles deb,rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pr2bar-linux
+          path: |
+            rust/target/release/bundle/deb/*.deb
+            rust/target/release/bundle/rpm/*.rpm
+
+  linux-release:
+    # Apart from the build, so that only this short job, which runs no outside code, can write to the repository.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: pr2bar-linux
+          path: packages
+      - name: Attach the packages to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
-          fi
-          gh release upload "$GITHUB_REF_NAME" pr2bar-*.dmg --clobber
+          gh release upload "$GITHUB_REF_NAME" packages/deb/*.deb packages/rpm/*.rpm --clobber

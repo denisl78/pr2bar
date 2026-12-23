@@ -1,0 +1,124 @@
+//! The tray icon on desktops with a StatusNotifier host: KDE, GNOME with the AppIndicator extension
+//! (Ubuntu has it), and panels with a StatusNotifier plugin. libappindicator, which Tauri uses, never
+//! reports a click: it always opens the menu. This one opens the window on a left click, and the
+//! host shows the menu on a right click.
+
+use ksni::blocking::{Handle, TrayMethods};
+use ksni::menu::StandardItem;
+use ksni::{Icon, MenuItem, ToolTip};
+use std::sync::Mutex;
+use tauri::AppHandle;
+
+pub struct SniTray {
+    app: AppHandle,
+    icon: Icon,
+    tooltip: String,
+    summary: String,
+}
+
+/// The host wants ARGB in network byte order; Tauri's images are RGBA.
+fn argb(rgba: &[u8], size: u32) -> Icon {
+    let data = rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+    Icon { width: size as i32, height: size as i32, data }
+}
+
+/// Runs on the main thread, where the window lives.
+fn on_main(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || f(&handle));
+}
+
+impl ksni::Tray for SniTray {
+    fn id(&self) -> String {
+        "pr2bar".into()
+    }
+
+    fn title(&self) -> String {
+        "pr2bar".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<Icon> {
+        vec![self.icon.clone()]
+    }
+
+    fn tool_tip(&self) -> ToolTip {
+        ToolTip { title: self.tooltip.clone(), ..Default::default() }
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        on_main(&self.app, crate::app::toggle);
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        vec![
+            StandardItem { label: self.summary.clone(), enabled: false, ..Default::default() }.into(),
+            StandardItem {
+                label: "Open pr2bar".into(),
+                activate: Box::new(|t: &mut Self| on_main(&t.app, crate::app::show)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Check now".into(),
+                activate: Box::new(|t: &mut Self| crate::app::refresh(&t.app, false)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Settings…".into(),
+                activate: Box::new(|t: &mut Self| on_main(&t.app, crate::app::show_settings)),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Quit pr2bar".into(),
+                activate: Box::new(|t: &mut Self| t.app.exit(0)),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+
+    /// Stays registered when the host restarts, such as after a GNOME Shell restart.
+    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+        true
+    }
+}
+
+static HANDLE: Mutex<Option<Handle<SniTray>>> = Mutex::new(None);
+
+/// Shows the icon. False if no host took it, so the caller can fall back to another kind.
+pub fn create(app: &AppHandle, rgba: &[u8], size: u32) -> bool {
+    let tray = SniTray { app: app.clone(), icon: argb(rgba, size), tooltip: "pr2bar".into(), summary: "Nothing ready to merge".into() };
+    match tray.spawn() {
+        Ok(handle) => {
+            *HANDLE.lock().unwrap() = Some(handle);
+            true
+        }
+        Err(e) => {
+            eprintln!("pr2bar: no StatusNotifier icon: {e}");
+            false
+        }
+    }
+}
+
+pub fn exists() -> bool {
+    HANDLE.lock().unwrap().is_some()
+}
+
+pub fn update(rgba: Option<(&[u8], u32)>, tooltip: &str, summary: &str) {
+    let Some(handle) = HANDLE.lock().unwrap().clone() else { return };
+    let icon = rgba.map(|(rgba, size)| argb(rgba, size));
+    let (tooltip, summary) = (tooltip.to_string(), summary.to_string());
+    // Off the caller's thread: the update waits for the icon's own thread.
+    std::thread::spawn(move || {
+        handle.update(move |t| {
+            if let Some(icon) = icon {
+                t.icon = icon;
+            }
+            t.tooltip = tooltip;
+            t.summary = summary;
+        });
+    });
+}

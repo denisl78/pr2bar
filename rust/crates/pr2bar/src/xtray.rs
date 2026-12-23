@@ -1,0 +1,121 @@
+//! The tray icon on panels without a StatusNotifier host, such as MATE's and Xfce's notification areas.
+//! There the icon is an X11 tray icon (XEmbed). libappindicator, which Tauri uses, falls back to one too,
+//! but reports no clicks: every click opens its menu. This one opens the window on a left click
+//! and shows the menu on a right click, like the menu bar on macOS.
+//!
+//! GtkStatusIcon is deprecated in GTK 3 and missing from gtk-rs, so it is called through gtk-sys.
+//! Everything here runs on the main thread.
+
+use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
+use gtk::glib::{self, translate::*};
+use gtk::prelude::*;
+use std::cell::RefCell;
+use std::ffi::CString;
+
+struct Tray {
+    icon: glib::Object,
+    summary: gtk::MenuItem,
+}
+
+thread_local! {
+    static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+}
+
+/// True when no StatusNotifier host is running, so the XEmbed icon is the one the panel shows.
+pub fn wanted() -> bool {
+    use gtk::gio::prelude::*;
+    let Ok(bus) = gtk::gio::bus_get_sync(gtk::gio::BusType::Session, gtk::gio::Cancellable::NONE) else { return false };
+    let answer = bus.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        Some(&("org.kde.StatusNotifierWatcher",).to_variant()),
+        None,
+        gtk::gio::DBusCallFlags::NONE,
+        1000,
+        gtk::gio::Cancellable::NONE,
+    );
+    let has_host = answer.ok().and_then(|v| v.child_value(0).get::<bool>()).unwrap_or(false);
+    // An X11 session is needed for XEmbed.
+    !has_host && std::env::var_os("DISPLAY").is_some()
+}
+
+fn pixbuf(rgba: &[u8], size: u32) -> Pixbuf {
+    let size = size as i32;
+    Pixbuf::from_bytes(&glib::Bytes::from(rgba), Colorspace::Rgb, true, 8, size, size, size * 4)
+}
+
+fn raw(icon: &glib::Object) -> *mut gtk::ffi::GtkStatusIcon {
+    icon.as_ptr() as *mut gtk::ffi::GtkStatusIcon
+}
+
+/// Shows the icon. `left` runs on a left click; the menu has the summary line, "Check now", "Settings…" and "Quit pr2bar".
+pub fn create(
+    rgba: &[u8],
+    size: u32,
+    left: impl Fn() + 'static,
+    check_now: impl Fn() + 'static,
+    settings: impl Fn() + 'static,
+    quit: impl Fn() + 'static,
+) {
+    let image = pixbuf(rgba, size);
+    // SAFETY: a new GtkStatusIcon, whose reference the Object takes over.
+    let icon: glib::Object = unsafe { from_glib_full(gtk::ffi::gtk_status_icon_new_from_pixbuf(image.to_glib_none().0) as *mut glib::gobject_ffi::GObject) };
+
+    let menu = gtk::Menu::new();
+    let summary = gtk::MenuItem::with_label("Nothing ready to merge");
+    summary.set_sensitive(false);
+    let open = gtk::MenuItem::with_label("Open pr2bar");
+    let check = gtk::MenuItem::with_label("Check now");
+    let settings_item = gtk::MenuItem::with_label("Settings…");
+    let quit_item = gtk::MenuItem::with_label("Quit pr2bar");
+    let left = std::rc::Rc::new(left);
+    let opener = left.clone();
+    open.connect_activate(move |_| opener());
+    check.connect_activate(move |_| check_now());
+    settings_item.connect_activate(move |_| settings());
+    quit_item.connect_activate(move |_| quit());
+    for item in [&summary, &open, &check, &settings_item] {
+        menu.append(item);
+    }
+    menu.append(&gtk::SeparatorMenuItem::new());
+    menu.append(&quit_item);
+    menu.show_all();
+
+    icon.connect_local("activate", false, move |_| {
+        left();
+        None
+    });
+    icon.connect_local("popup-menu", false, move |args| {
+        let button = args.get(1).and_then(|v| v.get::<u32>().ok()).unwrap_or(3);
+        let time = args.get(2).and_then(|v| v.get::<u32>().ok()).unwrap_or(0);
+        #[allow(deprecated)]
+        menu.popup_easy(button, time);
+        None
+    });
+    set_tooltip_on(&icon, "pr2bar");
+    TRAY.with(|t| *t.borrow_mut() = Some(Tray { icon, summary }));
+}
+
+pub fn exists() -> bool {
+    TRAY.with(|t| t.borrow().is_some())
+}
+
+pub fn update(rgba: Option<(&[u8], u32)>, tooltip: &str, summary: &str) {
+    TRAY.with(|t| {
+        let Some(tray) = &*t.borrow() else { return };
+        if let Some((rgba, size)) = rgba {
+            // SAFETY: the icon is alive for as long as TRAY holds it.
+            unsafe { gtk::ffi::gtk_status_icon_set_from_pixbuf(raw(&tray.icon), pixbuf(rgba, size).to_glib_none().0) };
+        }
+        set_tooltip_on(&tray.icon, tooltip);
+        tray.summary.set_label(summary);
+    });
+}
+
+fn set_tooltip_on(icon: &glib::Object, text: &str) {
+    let Ok(text) = CString::new(text) else { return };
+    // SAFETY: GTK copies the text.
+    unsafe { gtk::ffi::gtk_status_icon_set_tooltip_text(raw(icon), text.as_ptr()) };
+}

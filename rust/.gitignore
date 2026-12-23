@@ -1,0 +1,3 @@
+target/
+crates/pr2bar/dist/
+crates/pr2bar/gen/
