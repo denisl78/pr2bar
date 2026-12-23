@@ -1,12 +1,11 @@
 # pr2bar in Rust
 
-The cross-platform port of pr2bar, for Linux now, and later macOS and Windows. It shares its list with the Swift app:
-same `prs.json`, same locks, so both can run at once.
+pr2bar for Linux now, and later macOS and Windows.
 
 | Crate | What |
 | --- | --- |
 | `pr2bar-core` | The list on disk, pull request links, coding agent sessions, the MCP server, and the Bitbucket and GitHub clients. |
-| `pr2bar` | The program: the tray app (Tauri), and with `--mcp` the MCP server. Its page is `Resources/popover.html`, shared with the macOS app. |
+| `pr2bar` | The program: the tray app (Tauri), and with `--mcp` the MCP server. Its page is `crates/pr2bar/ui/popover.html`. |
 
 ## 1. Install on Linux
 
@@ -61,7 +60,7 @@ open Settings (the sliders icon at the bottom right) and tick Open at login.
 
 ## 2. Connect Bitbucket or GitHub
 
-Open the app, then Settings. The tokens and their permissions are the same as for the macOS app: see
+Open the app, then Settings. For the tokens and their permissions, see
 [Connect Bitbucket](../README.md#connect-bitbucket) and [Connect GitHub](../README.md#connect-github).
 pr2bar tries a token before it keeps it, and keeps it in the system keyring (GNOME Keyring or KWallet), never in the
 list's folder.
@@ -139,7 +138,7 @@ change anything on Bitbucket or GitHub.
 
 ## Build and test
 
-    cargo test                   # the service tests need python3: they use ../Tests/mock_server.py
+    cargo test                   # the service tests need python3: they use crates/pr2bar-core/tests/mock_server.py
     cargo build --release        # target/release/pr2bar
 
 ## Where things are

@@ -1,5 +1,5 @@
-//! Makes the page from the macOS app's `Resources/popover.html`, so both apps share one page.
-//! The page talks to WKWebView's `webkit.messageHandlers.app`; a few lines map that to Tauri.
+//! Makes the app's page from `ui/popover.html`.
+//! The page talks to `webkit.messageHandlers.app`, as in a WKWebView; a few lines map that to Tauri.
 
 use std::{env, fs, path::Path};
 
@@ -17,9 +17,9 @@ html { background: var(--menu); box-shadow: inset 0 0 0 1px var(--line); }
 "#;
 
 fn main() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Resources/popover.html");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/popover.html");
     println!("cargo:rerun-if-changed={}", source.display());
-    let mut html = fs::read_to_string(&source).expect("Resources/popover.html");
+    let mut html = fs::read_to_string(&source).expect("ui/popover.html");
     // Tauri's calls go through its own ipc: address.
     html = html.replacen("default-src 'none';", "default-src 'none'; connect-src ipc: http://ipc.localhost;", 1);
     html = html.replacen("<script>", &format!("{BRIDGE}<script>"), 1);

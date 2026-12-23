@@ -11,36 +11,6 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    # The Swift app, built in the original repository only. Forks that ship the Rust port (rust/) skip it.
-    if: github.repository == 'idanso/pr2bar'
-    runs-on: macos-15-intel   # builds for both Apple silicon and Intel
-    permissions:
-      contents: write   # to publish the release for a version tag
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test
-        run: bash Tests/run.sh
-      - name: Test an update from the app
-        run: bash Tests/update.sh
-      - name: Make the disk image
-        run: bash make-dmg.sh || { cat dmg.log; exit 1; }
-      - name: Show build details
-        run: cat dmg.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pr2bar
-          path: pr2bar-*.dmg
-      - name: Attach the disk image to the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
-          fi
-          gh release upload "$GITHUB_REF_NAME" pr2bar-*.dmg --clobber
-
   linux:
     # The oldest supported Ubuntu, so that the packages also install on older systems.
     runs-on: ubuntu-22.04
@@ -95,8 +65,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The macOS job may be creating the same release at the same moment.
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md ||
-            sleep 10
+            gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
           gh release upload "$GITHUB_REF_NAME" packages/deb/*.deb packages/rpm/*.rpm --clobber

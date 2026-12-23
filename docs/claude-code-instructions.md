@@ -10,9 +10,9 @@ declines, and groups related ones. The app works fine without them.
 
 ## 1. Connect the MCP server
 
-In pr2bar, open Settings, click **Copy Claude Code command**, and run it in Terminal. It looks like this:
+In pr2bar, open Settings, click **Copy Claude Code command**, and run it in a terminal. It looks like this:
 
-    claude mcp add --scope user pr2bar -- "/Applications/pr2bar.app/Contents/MacOS/pr2bar" --mcp
+    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp
 
 Check it with `claude mcp list`.
 

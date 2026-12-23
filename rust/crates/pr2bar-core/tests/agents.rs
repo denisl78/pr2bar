@@ -1,4 +1,4 @@
-//! The Swift app's tests of setting up agents, in a pretend home folder.
+//! Tests of setting up agents, in a pretend home folder.
 
 use pr2bar_core::agent_setup::{AgentSetup, ClaudeRunner};
 use std::fs;
@@ -139,6 +139,6 @@ fn setting_up_agents() {
 fn the_page_shows_the_instructions_the_app_uses() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
     let docs = fs::read_to_string(format!("{root}/docs/claude-code-instructions.md")).unwrap();
-    let shipped = fs::read_to_string(format!("{root}/Resources/agent-instructions.md")).unwrap();
+    let shipped = fs::read_to_string(format!("{root}/rust/crates/pr2bar/agent-instructions.md")).unwrap();
     assert!(docs.contains(&shipped));
 }
