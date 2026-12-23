@@ -10,30 +10,53 @@ same `prs.json`, same locks, so both can run at once.
 
 ## 1. Install on Linux
 
-You need Rust 1.89 or later. Ubuntu's own `cargo` is too old, so install it from https://rustup.rs, then open a new
-terminal or run `. "$HOME/.cargo/env"`.
+Works on Ubuntu 22.04 and later, Debian 12 and later, and Fedora 40 and later (tested on Ubuntu 24.04 and Fedora 45),
+with MATE, Xfce, KDE or GNOME. pr2bar uses GTK 3, which every one of these has, GNOME included.
 
-You also need some libraries:
+### From a package
+
+Download the `.deb` or `.rpm` from [Releases](https://github.com/idanso/pr2bar/releases), or from the latest
+[build](https://github.com/idanso/pr2bar/actions) (pr2bar-linux), then:
 
     # Ubuntu, Debian
-    sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev pkg-config
+    sudo apt install ./pr2bar_*_amd64.deb
     # Fedora
-    sudo dnf install webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel
+    sudo dnf install ./pr2bar-*.x86_64.rpm
 
-Then, from this folder:
+It installs `/usr/bin/pr2bar`, with a menu entry. Open pr2bar from the menu.
+
+### From source
+
+You need Rust 1.89 or later, and some libraries:
+
+    # Ubuntu, Debian: Ubuntu's own cargo is too old, so get Rust from https://rustup.rs
+    sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev pkg-config
+    # Fedora: its own Rust is recent enough on Fedora 45 (1.100). On older ones, check that `cargo --version` says
+    # 1.89 or later, or get Rust from https://rustup.rs
+    sudo dnf install rust cargo webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel
+
+After installing Rust with rustup, open a new terminal or run `. "$HOME/.cargo/env"`. Then, from this folder:
 
     bash install-linux.sh
 
 It puts `pr2bar` in `~/.local/bin`, adds it to the applications menu, and opens it. Run it again after pulling changes:
 it rebuilds and restarts the app. `bash install-linux.sh --remove` takes it out again and keeps your list.
 
+To make the packages yourself: `cargo install tauri-cli --version "^2" --locked`, then in `crates/pr2bar`,
+`cargo tauri build --bundles deb,rpm`. They are in `target/release/bundle`.
+
+### In the panel
+
 The icon is in the panel. A left click opens the list, a right click shows the menu. To start it with your session,
 open Settings (the sliders icon at the bottom right) and tick Open at login.
 
 - **MATE, Xfce, KDE:** the icon shows in the notification area.
 - **Ubuntu GNOME:** works as is.
-- **Fedora and other GNOME:** GNOME has no tray of its own. Install the AppIndicator extension, then log out and in:
-  `sudo dnf install gnome-shell-extension-appindicator`
+- **Fedora and other GNOME:** GNOME has no tray of its own. Install the AppIndicator extension, turn it on, then log
+  out and in:
+
+      sudo dnf install gnome-shell-extension-appindicator
+      gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
 - **Wayland:** the app runs through XWayland, so its window can open by the panel. Set `GDK_BACKEND` to choose otherwise.
 
 ## 2. Connect Bitbucket or GitHub
@@ -49,6 +72,9 @@ pr2bar then finds your open pull requests and the ones that wait for your review
 
 Agents use pr2bar through its MCP server: the same program, started with `--mcp`. Every agent and the app share one
 list, so a pull request that an agent adds shows in the panel a second later, and the app checks it right away.
+
+The program is `/usr/bin/pr2bar` if you installed a package, or `~/.local/bin/pr2bar` if you built it.
+`command -v pr2bar` tells you which. The examples below use the second.
 
 ### Claude Code
 
@@ -114,7 +140,7 @@ change anything on Bitbucket or GitHub.
 | --- | --- |
 | The list | `~/.local/share/pr2bar/prs.json`, or `$PR2BAR_HOME` |
 | Found pull requests, preferences, which servers have a token | `found.json`, `preferences.json`, `accounts.json` in the same folder |
-| Tokens | the system keyring, under `pr2bar` |
+| Tokens | the system keyring, under `pr2bar`: GNOME Keyring, or KWallet on KDE |
 
 ## Troubleshooting
 
