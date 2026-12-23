@@ -14,12 +14,13 @@ class H(BaseHTTPRequestHandler):
     def graphql(self, asked):
         """GitHub answers every query at one address, so routes are named after what was asked. A list is answered one by one."""
         q, v = asked["query"], asked.get("variables", {})
-        key = "GQL search" if "search(" in q else "GQL viewer" if "viewer {" in q else "GQL enqueue" if "enqueuePullRequest" in q else "GQL %s/%s/%s%s" % (v["owner"], v["name"], v["number"], " " + v["after"] if "after" in v else "")
-        if key == "GQL enqueue": R.setdefault("merges", []).append([key, json.dumps(v)])
+        key = "GQL search" if "search(" in q else "GQL viewer" if "viewer {" in q else "GQL enqueue" if "enqueuePullRequest" in q else "GQL update" if "updatePullRequestBranch" in q else "GQL %s/%s/%s%s" % (v["owner"], v["name"], v["number"], " " + v["after"] if "after" in v else "")
+        if key in ("GQL enqueue", "GQL update"): R.setdefault("merges", []).append([key, json.dumps(v)])
         if key == "GQL search": R["searched"] = v
         R["asked " + key] = R.get("asked " + key, 0) + 1
         r = R.get(key, {"data": {"repository": None}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]})
         if isinstance(r, list): r = r.pop(0) if len(r) > 1 else r[0]
+        R.update(r.get("_then") or {})
         self.out(r.get("_code", 200), {k: x for k, x in r.items() if k[0] != "_"} or r.get("_body", {}), r.get("_headers", {}))
     def do_POST(self):
         if self.path != "/set":
@@ -33,7 +34,7 @@ class H(BaseHTTPRequestHandler):
                 return self.out(r.get("_code", 200), {k: x for k, x in r.items() if k[0] != "_"})
             R.setdefault("merges", []).append([self.path, self.rfile.read(n).decode()])
             r = R.get("POST " + self.path.split("?")[0], {"_code": 404})
-            R.update(r.get("_then", {}))
+            R.update(r.get("_then") or {})
             return self.out(r["_code"], r.get("_body", {}), r.get("_headers", {}))
         R.update(json.loads(self.rfile.read(int(self.headers["Content-Length"])))); self.out(200, {})
     def do_GET(self):
