@@ -4,10 +4,10 @@ import Foundation
 enum Status: String, Codable {
     case ready, running, blocked, conflict, draft, merged, declined, unknown
 
-    /// Merged and declined pull requests don't change any more, so they are not polled.
+    /// Merged, declined or closed.
     var isFinal: Bool { self == .merged || self == .declined }
 
-    /// Can it be merged right now? nil means Bitbucket could not say.
+    /// Can it be merged right now? nil means the service could not say.
     var mergeable: Bool? {
         switch self {
         case .ready: return true
@@ -33,7 +33,7 @@ struct Builds: Codable, Equatable {
     var total: Int { passed + failed + running }
 }
 
-/// What Bitbucket said about a pull request the last time it was checked.
+/// What Bitbucket or GitHub said about a pull request the last time it was checked.
 struct Snapshot: Codable, Equatable {
     var title: String
     var author: String
@@ -48,6 +48,8 @@ struct Snapshot: Codable, Equatable {
     var fetchedAt: Date
     /// The newest commit, so a merge never includes code the user hasn't seen the status of.
     var head: String?
+    /// GitHub only: how the Merge button merges it: "merge", "squash", "rebase" or "queue".
+    var mergeMethod: String?
 }
 
 struct TrackedPR: Codable {
@@ -65,6 +67,13 @@ struct TrackedPR: Codable {
     var baseline: Status?
     /// The coding agent session it was added from, if any.
     var session: AgentSession?
+
+    var service: Service { PRLink.find(in: url).first?.service ?? .bitbucket }
+    /// Nothing more can happen to it, so it isn't checked again. A closed pull request on GitHub can be reopened.
+    var isSettled: Bool {
+        guard let status = snapshot?.status, status.isFinal else { return false }
+        return status == .merged || service != .github
+    }
 }
 
 struct Group: Codable {

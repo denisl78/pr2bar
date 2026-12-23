@@ -1,7 +1,7 @@
 import Foundation
 
 /// A small MCP server over stdin/stdout, started with `--mcp`.
-/// It edits the shared list only. It has no access to the Bitbucket token.
+/// It edits the shared list only. It has no access to the tokens.
 final class MCPServer {
     private let store: Store
     /// Where this server was started from: the coding agent session that uses it.
@@ -36,8 +36,8 @@ final class MCPServer {
             let asked = params["protocolVersion"] as? String ?? ""
             return ok(["protocolVersion": known.contains(asked) ? asked : known.last!,
                        "capabilities": ["tools": [String: Any]()],
-                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.6.0"],
-                       "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Only Bitbucket is supported for now. After opening a pull request for the user, offer to add it with add_prs."])
+                       "serverInfo": ["name": "pr2bar", "title": "pr2bar", "version": "1.7.0"],
+                       "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Bitbucket and GitHub are supported. After opening a pull request for the user, offer to add it with add_prs."])
         case "ping": return ok([:])
         case "tools/list": return ok(["tools": Self.tools])
         case "tools/call":
@@ -86,13 +86,13 @@ final class MCPServer {
               "status": ["type": "string", "enum": ["ready", "running", "blocked", "conflict", "draft", "merged", "declined", "unknown"],
                          "description": "Only this status."]], readOnly: true),
         tool("add_prs", "Add pull requests",
-             "Track one or more Bitbucket pull requests, optionally in a group. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
-             ["links": ["type": "array", "items": ["type": "string"], "minItems": 1, "description": "Bitbucket pull request links (Cloud or Data Center)."],
+             "Track one or more Bitbucket or GitHub pull requests, optionally in a group. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
+             ["links": ["type": "array", "items": ["type": "string"], "minItems": 1, "description": "Bitbucket or GitHub pull request links, also from a company's own server."],
               "group": string("Name of the group or piece of work, e.g. \"Checkout redesign\".")], required: ["links"]),
         tool("link_session", "Link to this session",
              "Connect tracked pull requests to this coding session, so the user can open it from the app. add_prs already does this for new ones; use this only for pull requests that were tracked before, when this session is the one that works on them.",
              ["links": links], required: ["links"]),
-        tool("remove_prs", "Remove pull requests", "Stop tracking pull requests. Nothing changes in Bitbucket.",
+        tool("remove_prs", "Remove pull requests", "Stop tracking pull requests. Nothing changes in Bitbucket or GitHub.",
              ["links": links], required: ["links"], destructive: true),
         tool("move_prs", "Move pull requests", "Move tracked pull requests to a group, created if needed. Leave group empty to ungroup them.",
              ["links": links, "group": string("Target group name, or empty for no group.")], required: ["links", "group"]),
@@ -103,7 +103,7 @@ final class MCPServer {
              required: ["group"], destructive: true),
         tool("clear_merged", "Clear merged", "Stop tracking every merged pull request, in one group or everywhere.",
              ["group": string("Only in this group.")], destructive: true),
-        tool("refresh_prs", "Check now", "Ask the app to check Bitbucket now, then list the results.", ["group": string("Only list this group.")]),
+        tool("refresh_prs", "Check now", "Ask the app to check all pull requests now, then list the results.", ["group": string("Only list this group.")]),
     ]
 
     /// nil means there is no tool with this name.
@@ -137,7 +137,7 @@ final class MCPServer {
             let found = given.flatMap { PRLink.find(in: $0) }
             let bad = given.filter { PRLink.find(in: $0).isEmpty }
             guard !found.isEmpty else {
-                throw ToolError(message: "None of these is a Bitbucket pull request link: \(bad.joined(separator: ", ")). Expected https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>, or a Data Center link.")
+                throw ToolError(message: "None of these is a pull request link pr2bar supports: \(bad.joined(separator: ", ")). Expected https://github.com/<owner>/<repo>/pull/<number> or https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>, or the same kind of link on a company's own server.")
             }
             let result = try store.edit { state in state.add(found, groupID: state.groupID(named: string("group")), session: session) }
             let keys = Set(found.map(\.key))

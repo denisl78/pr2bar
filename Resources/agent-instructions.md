@@ -1,7 +1,7 @@
 ## pr2bar
 
 I follow my pull requests in a menu bar app, through the `pr2bar` MCP server.
-It supports Bitbucket pull requests only. Skip it for other services.
+It supports Bitbucket and GitHub pull requests. Skip it for other services.
 Keep it up to date without asking me.
 
 **When you create a PR:** right after it is created, call `add_prs` with its full link.

@@ -3,74 +3,15 @@ import Foundation
 import FoundationNetworking
 #endif
 
-struct Credential {
-    /// Atlassian account email for Bitbucket Cloud; empty for Data Center tokens.
-    var email: String
-    var token: String
-}
-
-enum BitbucketError: Error {
-    case noCredential(String), badCredential, noAccess, notFound, rateLimited(TimeInterval), offline, server(Int), badAnswer
-    case mergeNeedsScope, mergeRefused(String), mergeUnclear
-
-    var message: String {
-        switch self {
-        case .noCredential(let host): return "Add a token for \(host)"
-        case .badCredential: return "Bitbucket rejected the token"
-        case .noAccess: return "The token has no access to this pull request"
-        case .notFound: return "Not found, or the token can't see it"
-        case .rateLimited: return "Bitbucket's request limit was reached"
-        case .offline: return "Can't reach Bitbucket"
-        case .server(let code): return "Bitbucket answered with error \(code)"
-        case .badAnswer: return "Bitbucket sent an unexpected answer"
-        case .mergeNeedsScope: return "This token can't merge. It needs write:pullrequest:bitbucket"
-        case .mergeRefused(let reason): return "Bitbucket didn't merge it: \(reason)"
-        case .mergeUnclear: return "Bitbucket didn't confirm the merge. Check the pull request before trying again"
-        }
-    }
-}
-
-/// Bitbucket access. Everything is a read, except `merge`, which runs only after the user confirms it.
-final class BitbucketClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let credential: (String) -> Credential?
-    /// Overridden only by the tests.
-    private let baseOverride: String?
-    private var session: URLSession!
-
-    init(baseOverride: String? = nil, credential: @escaping (String) -> Credential?) {
-        self.credential = credential
-        self.baseOverride = baseOverride
-        super.init()
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 25
-        config.httpCookieStorage = nil
-        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }
-
-    /// The token must never follow a redirect to another server.
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        let same = request.url?.host == task.originalRequest?.url?.host && request.url?.scheme == task.originalRequest?.url?.scheme
-        completionHandler(same && task.originalRequest?.httpMethod == "GET" ? request : nil)
-    }
-
-    func snapshot(for link: PRLink) async throws -> Snapshot {
-        link.isCloud ? try await cloud(link) : try await server(link)
-    }
-
-    private func escape(_ s: String) -> String {
-        s.removingPercentEncoding.flatMap { $0.addingPercentEncoding(withAllowedCharacters: Self.pathPart) } ?? s
-    }
-    private static let pathPart = CharacterSet(charactersIn:
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-
+/// Bitbucket Cloud and Data Center.
+extension PRClient {
     // MARK: Cloud
 
-    private func cloud(_ link: PRLink) async throws -> Snapshot {
+    func cloud(_ link: PRLink) async throws -> Snapshot {
         let base = (baseOverride ?? "https://api.bitbucket.org")
             + "/2.0/repositories/\(escape(link.project))/\(escape(link.slug))/pullrequests/\(link.number)"
         let pr = try await get(base, host: link.host)
-        guard pr["state"].exists else { throw BitbucketError.badAnswer }
+        guard pr["state"].exists else { throw ServiceError.badAnswer }
         guard ["OPEN", "DRAFT", "QUEUED"].contains(pr["state"].string ?? "") else {
             return StatusMapper.cloud(pr: pr, mergeability: nil, builds: Builds())
         }
@@ -91,11 +32,11 @@ final class BitbucketClient: NSObject, URLSessionTaskDelegate, @unchecked Sendab
 
     // MARK: Data Center
 
-    private func server(_ link: PRLink) async throws -> Snapshot {
+    func server(_ link: PRLink) async throws -> Snapshot {
         let root = baseOverride ?? "https://\(link.host)\(link.contextPath)"
         let base = root + "/rest/api/1.0/projects/\(escape(link.project))/repos/\(escape(link.slug))/pull-requests/\(link.number)"
         let pr = try await get(base, host: link.host)
-        guard pr["state"].exists else { throw BitbucketError.badAnswer }
+        guard pr["state"].exists else { throw ServiceError.badAnswer }
         guard pr["state"].string == "OPEN" else { return StatusMapper.server(pr: pr, merge: nil, builds: Builds()) }
         async let merge = optional(base + "/merge", host: link.host)
         var stats: JSONValue?
@@ -109,11 +50,8 @@ final class BitbucketClient: NSObject, URLSessionTaskDelegate, @unchecked Sendab
 
     // MARK: Merging
 
-    enum MergeAnswer { case merged, accepted }
-
-    /// Merges with the repository's default strategy. Sent once and never retried.
-    /// `accepted` means Bitbucket took it on, in a merge queue or in the background.
-    func merge(_ link: PRLink) async throws -> MergeAnswer {
+    /// Merges with the repository's default strategy.
+    func bitbucketMerge(_ link: PRLink) async throws -> MergeAnswer {
         let url: String
         var body: Data?
         if link.isCloud {
@@ -127,12 +65,11 @@ final class BitbucketClient: NSObject, URLSessionTaskDelegate, @unchecked Sendab
         } else {
             let base = (baseOverride ?? "https://\(link.host)\(link.contextPath)")
                 + "/rest/api/1.0/projects/\(escape(link.project))/repos/\(escape(link.slug))/pull-requests/\(link.number)"
-            guard let version = try await get(base, host: link.host)["version"].int else { throw BitbucketError.badAnswer }
+            guard let version = try await get(base, host: link.host)["version"].int else { throw ServiceError.badAnswer }
             url = base + "/merge?version=\(version)"
         }
-        guard let cred = credential(link.host) else { throw BitbucketError.noCredential(link.host) }
-        guard let target = URL(string: url) else { throw BitbucketError.badAnswer }
-        var request = authorized(target, cred)
+        guard let target = URL(string: url) else { throw ServiceError.badAnswer }
+        var request = authorized(target, try credentials(for: link.host))
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         request.setValue("no-check", forHTTPHeaderField: "X-Atlassian-Token")
@@ -140,79 +77,37 @@ final class BitbucketClient: NSObject, URLSessionTaskDelegate, @unchecked Sendab
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        guard let (data, response) = try? await send(request) else { throw BitbucketError.mergeUnclear }
+        guard let (data, response) = try? await send(request) else { throw ServiceError.mergeUnclear }
         let json = JSONValue(data: data)
         let reason = json["error"]["message"].string ?? json["errors"].array.first?["message"].string
         switch response.statusCode {
         case 200: return json["state"].string == "MERGED" ? .merged : .accepted
         case 201..<300: return .accepted
-        case 401: throw BitbucketError.badCredential
+        case 401: throw ServiceError.badCredential
         case 403:
-            if link.isCloud, reason?.lowercased().contains("scope") == true { throw BitbucketError.mergeNeedsScope }
-            throw BitbucketError.mergeRefused(reason ?? "you may not have merge access")
-        case 429: throw BitbucketError.mergeRefused("too many requests, try again later")
-        case 400..<500: throw BitbucketError.mergeRefused(reason ?? "error \(response.statusCode)")
-        default: throw BitbucketError.mergeUnclear   // it may still have gone through
+            if link.isCloud, reason?.lowercased().contains("scope") == true { throw ServiceError.mergeNeedsScope }
+            throw ServiceError.mergeRefused(reason ?? "you may not have merge access")
+        case 429: throw ServiceError.mergeRefused("too many requests, try again later")
+        case 400..<500: throw ServiceError.mergeRefused(reason ?? "error \(response.statusCode)")
+        default: throw ServiceError.mergeUnclear   // it may still have gone through
         }
     }
 
     // MARK: Requests
 
-    /// Tries a token. A 403 still means the token itself is valid, just narrowly scoped.
-    func verify(host: String, contextPath: String, credential: Credential) async -> BitbucketError? {
-        let url: String
-        if host == "bitbucket.org" { url = (baseOverride ?? "https://api.bitbucket.org") + "/2.0/user" }
-        else { url = (baseOverride ?? "https://\(host)\(contextPath)") + "/rest/api/1.0/profile/recent/repos?limit=1" }
-        do { _ = try await get(url, host: host, using: credential); return nil }
-        catch BitbucketError.noAccess { return nil }
-        catch let e as BitbucketError { return e }
-        catch { return .offline }
+    /// A 403 still means the token itself is valid, just narrowly scoped.
+    func bitbucketVerify(host: String, contextPath: String, credential: Credential) async throws {
+        let url = host == "bitbucket.org" ? (baseOverride ?? "https://api.bitbucket.org") + "/2.0/user"
+            : (baseOverride ?? "https://\(host)\(contextPath)") + "/rest/api/1.0/profile/recent/repos?limit=1"
+        do { _ = try await get(url, host: host, using: credential) } catch ServiceError.noAccess {}
     }
 
     /// For extra details: a refusal gives nil, but a bad token, rate limit or lost network still counts as a failure.
     private func optional(_ url: String, host: String) async throws -> JSONValue? {
         do { return try await get(url, host: host) }
-        catch BitbucketError.noAccess { return nil }
-        catch BitbucketError.notFound { return nil }
-        catch BitbucketError.server { return nil }
-        catch BitbucketError.badAnswer { return nil }
-    }
-
-    private func authorized(_ url: URL, _ cred: Credential) -> URLRequest {
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let auth = cred.email.isEmpty ? "Bearer \(cred.token)"
-            : "Basic " + Data("\(cred.email):\(cred.token)".utf8).base64EncodedString()
-        request.setValue(auth, forHTTPHeaderField: "Authorization")
-        return request
-    }
-
-    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try await withCheckedThrowingContinuation { done in
-            session.dataTask(with: request) { data, response, _ in
-                if let data, let http = response as? HTTPURLResponse { done.resume(returning: (data, http)) }
-                else { done.resume(throwing: BitbucketError.offline) }
-            }.resume()
-        }
-    }
-
-    private func get(_ string: String, host: String, using given: Credential? = nil) async throws -> JSONValue {
-        guard let cred = given ?? credential(host) else { throw BitbucketError.noCredential(host) }
-        guard let url = URL(string: string) else { throw BitbucketError.badAnswer }
-        let (data, response) = try await send(authorized(url, cred))
-        switch response.statusCode {
-        case 200..<300:
-            let json = JSONValue(data: data)
-            guard json.exists else { throw BitbucketError.badAnswer }
-            return json
-        case 401: throw BitbucketError.badCredential
-        case 403: throw BitbucketError.noAccess
-        case 404, 410: throw BitbucketError.notFound
-        case 429:
-            let wait = response.value(forHTTPHeaderField: "Retry-After").flatMap { TimeInterval($0) }
-            throw BitbucketError.rateLimited(max(60, wait ?? 600))
-        default: throw BitbucketError.server(response.statusCode)
-        }
+        catch ServiceError.noAccess { return nil }
+        catch ServiceError.notFound { return nil }
+        catch ServiceError.server { return nil }
+        catch ServiceError.badAnswer { return nil }
     }
 }

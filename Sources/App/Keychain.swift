@@ -2,7 +2,7 @@
 import Foundation
 import Security
 
-/// Bitbucket tokens, kept in the macOS login Keychain and cached in memory while the app runs.
+/// Bitbucket and GitHub tokens, kept in the macOS login Keychain and cached in memory while the app runs.
 final class Credentials: @unchecked Sendable {
     private struct Saved: Codable { var email: String; var token: String }
     private static let service = "pr2bar"
@@ -20,6 +20,12 @@ final class Credentials: @unchecked Sendable {
             return old
         }
         set { UserDefaults.standard.set(newValue, forKey: "hosts") }
+    }
+
+    /// Which of those hosts are GitHub servers, for when no pull request in the list tells.
+    var githubHosts: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "githubHosts") ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: "githubHosts") }
     }
 
     private func query(_ host: String, service: String = Credentials.service) -> [String: Any] {

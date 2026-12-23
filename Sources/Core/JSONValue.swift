@@ -1,6 +1,6 @@
 import Foundation
 
-/// Forgiving access to JSON whose exact shape may vary between Bitbucket versions.
+/// Forgiving access to JSON whose exact shape may vary between services and versions.
 struct JSONValue {
     let raw: Any?
     init(_ raw: Any?) { self.raw = raw is NSNull ? nil : raw }

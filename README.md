@@ -1,18 +1,18 @@
 # pr2bar
 
-Follow your pull requests from the Mac menu bar: what's ready to merge, what's blocked, and why.
+Follow your Bitbucket and GitHub pull requests from the Mac menu bar: what's ready to merge, what's blocked, and why.
 
 ![pr2bar in light and dark mode](docs/screenshot.png)
 
-- **Group** related pull requests by piece of work, even across repos
-- **See why** a pull request can't be merged: approvals, builds, open tasks, conflicts
+- **Group** related pull requests by piece of work, even across repos and services
+- **See why** a pull request can't be merged: approvals, builds and checks, open tasks, conflicts
 - **Get notified** when a status changes
 - **Merge** from the menu bar, with a confirmation
 - **Jump back** to the coding session that created a pull request, in [Orca](https://github.com/stablyai/orca) or
   [T3 Code](https://github.com/pingdotgg/t3code)
 - **Let your AI assistant update the list** through the built-in MCP server
 
-> **Supported services:** only Bitbucket for now, both Cloud and Data Center. GitHub support is planned.
+> **Supported services:** Bitbucket (Cloud and Data Center) and GitHub (github.com and Enterprise).
 
 ## Install
 
@@ -33,7 +33,7 @@ Privacy & Security, and click **Open Anyway**.
 **From a clone:** `bash install.sh` builds and installs it. `bash install.sh --remove` deletes the app but keeps your list
 and tokens.
 
-The first time it opens, a short guide connects Bitbucket and your coding agents.
+The first time it opens, a short guide connects Bitbucket or GitHub and your coding agents.
 
 ## Connect Bitbucket
 
@@ -47,6 +47,28 @@ https://id.atlassian.com/manage-profile/security/api-tokens, choose Bitbucket, a
 **Bitbucket Data Center:** paste any pull request link from your server first. Settings then shows a
 field for that server. Use an HTTP access token with read access, or write access to merge.
 
+## Connect GitHub
+
+In Settings, click **Connect** next to GitHub and paste a token. Which kind depends on what you need:
+
+| Token | Good for | Limits |
+| --- | --- | --- |
+| Classic, `repo` scope | Private repositories, with every check by name | Can read and write every repository you can |
+| Classic, `public_repo` scope | Public repositories only | Can write to public repositories |
+| Fine-grained | The least access | One account or organization, and GitHub doesn't let it read check runs in private repositories |
+
+pr2bar uses the token only to read pull requests, and to merge when you confirm. Give it an expiry date.
+
+- **Classic:** **Create a token** in Settings opens GitHub's page with `repo` ticked. If your organization uses single
+  sign-on, click Configure SSO next to the new token and authorize it.
+- **Fine-grained:** create it under
+  [Fine-grained tokens](https://github.com/settings/personal-access-tokens/new) with read access to Pull requests, Commit
+  statuses and Contents. For the Merge button, give Contents write access. pr2bar can then tell you that a pull request is
+  blocked, but not always by which check. Some organizations have to approve these tokens first.
+- **GitHub Enterprise:** paste any pull request link from your server first. Settings then shows a field for that server.
+
+## Keychain
+
 Rebuilding the app can make macOS ask once for Keychain access. Choose Always Allow.
 
 ## Use
@@ -54,8 +76,9 @@ Rebuilding the app can make macOS ask once for Keychain access. Choose Always Al
 - Copy one or more links (or a whole message containing them), open the app, press ⌘V.
 - Pick the group next to the paste field, or choose New group. Drag a pull request to another group.
 - Click a pull request to open it. The arrow on the right shows its merge checks.
-- Hover over a ready pull request and click Merge, then confirm. The app checks Bitbucket again first and stops if
-  the pull request changed. It uses the repository's default merge strategy.
+- Hover over a ready pull request and click Merge, then confirm. The app checks it again first and stops if
+  the pull request changed. Bitbucket uses the repository's default merge strategy. GitHub uses the method you used last
+  there, or the repository's default, and the confirmation says which. Branches with a merge queue use the queue.
 - The number in the menu bar is how many are ready to merge.
 
 | Icon | Meaning |
@@ -66,8 +89,8 @@ Rebuilding the app can make macOS ask once for Keychain access. Choose Always Al
 | Red triangle | Merge conflict |
 | Green tick | Merged |
 | Dashed ring | Draft |
-| Grey cross | Declined |
-| Grey question mark | Bitbucket couldn't say |
+| Grey cross | Declined or closed |
+| Grey question mark | Bitbucket or GitHub couldn't say |
 
 ## Coding agents
 
@@ -83,7 +106,7 @@ In Settings, copy the Claude Code command or the JSON config for other tools. It
     claude mcp add --scope user pr2bar -- "/Applications/pr2bar.app/Contents/MacOS/pr2bar" --mcp
 
 Tools: `list_prs`, `add_prs`, `link_session`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
-The server only edits the list. It can't read your Bitbucket token or change anything in Bitbucket.
+The server only edits the list. It can't read your tokens or change anything on Bitbucket or GitHub.
 
 ### Open the session behind a pull request
 
@@ -107,22 +130,24 @@ add, group and remove pull requests by itself as it works.
 
 ## How it works
 
-- The app only reads from Bitbucket, except when you confirm a merge. The MCP server can't merge.
+- The app only reads from Bitbucket and GitHub, except when you confirm a merge. The MCP server can't merge.
 - Tokens are in the login Keychain. The list is in `~/Library/Application Support/pr2bar/prs.json`.
 - Cloud merge checks come from Bitbucket's mergeability endpoint; Data Center ones from the `/merge` endpoint.
+- GitHub's status comes from its GraphQL API, in one request per check for most pull requests.
 - Once a day it asks GitHub for the newest version. You can turn that off in Settings.
-- Merged and declined pull requests are no longer polled. With more than about 6 open pull requests, checks slow
-  down a little to stay well inside Bitbucket Cloud's hourly request limit.
+- Merged and declined pull requests are no longer polled. Closed ones on GitHub are, because they can be reopened.
+- With more than about 6 open pull requests on Bitbucket, or 30 on GitHub, checks slow down a little to stay well inside
+  the hourly request limits. If one service's limit is reached, the other carries on.
 
 `Sources/Core` is the logic and MCP server, `Sources/App` the macOS part, `Resources/popover.html` the interface.
-`Tests/run.sh` runs the tests against a pretend Bitbucket.
+`Tests/run.sh` runs the tests against a pretend Bitbucket and GitHub.
 
 ## Make a disk image
 
     bash make-dmg.sh
 
 This makes `pr2bar-<version>.dmg` for Apple silicon and, where Apple's tools allow it, Intel Macs. It contains no
-tokens, links or settings. Each person adds their own Bitbucket token.
+tokens, links or settings. Each person adds their own token.
 
 Without an Apple Developer ID, macOS asks each person to approve the app once; the steps are in the disk image.
 With one, this avoids the approval:
@@ -142,7 +167,8 @@ in `~/.claude/CLAUDE.md` and `~/.claude/settings.json`.
 
 ## Not affiliated
 
-This is an independent project. It is not affiliated with or endorsed by Atlassian. Bitbucket is a trademark of Atlassian.
+This is an independent project. It is not affiliated with or endorsed by Atlassian or
+GitHub. Bitbucket is a trademark of Atlassian. GitHub is a trademark of GitHub, Inc.
 
 ## License
 
