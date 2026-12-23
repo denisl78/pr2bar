@@ -64,6 +64,8 @@ pub fn run(mut store: Store) -> ExitCode {
             let handle = app.handle();
             build_window(handle)?;
             build_tray(handle)?;
+            #[cfg(target_os = "linux")]
+            crate::desktop::follow_dark_style(handle);
             watch(handle.clone());
             list_changed(handle);
             // A first start: show where to paste links.

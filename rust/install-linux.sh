@@ -26,9 +26,14 @@ if ! command -v cargo >/dev/null || ! cargo --version | awk '{split($2, v, ".");
   echo "Rust 1.89 or later is needed. Install it from https://rustup.rs, then run this again."
   exit 1
 fi
-if ! pkg-config --exists webkit2gtk-4.1 ayatana-appindicator3-0.1 2>/dev/null; then
+has_libraries() {
+  pkg-config --exists webkit2gtk-4.1 || return 1
+  pkg-config --exists ayatana-appindicator3-0.1 || pkg-config --exists appindicator3-0.1
+}
+if ! has_libraries 2>/dev/null; then
   echo "Some libraries are missing. Install them, then run this again:"
-  echo "    sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev pkg-config"
+  echo "    Ubuntu, Debian: sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev pkg-config"
+  echo "    Fedora:         sudo dnf install webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel"
   exit 1
 fi
 

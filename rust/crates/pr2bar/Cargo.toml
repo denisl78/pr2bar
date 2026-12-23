@@ -22,3 +22,8 @@ tauri-build = { version = "2", features = [] }
 # Serves the built-in page. Without it Tauri expects a development server.
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+# Fitting in on GNOME. The same versions Tauri uses, so nothing more is built.
+[target.'cfg(target_os = "linux")'.dependencies]
+gdk = "0.18"
+gio = "0.18"
