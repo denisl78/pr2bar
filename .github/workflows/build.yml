@@ -38,3 +38,45 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
           fi
           gh release upload "$GITHUB_REF_NAME" pr2bar-*.dmg --clobber
+
+  linux:
+    # The oldest supported Ubuntu, so that the packages also install on older systems.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write   # to publish the release for a version tag
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Test
+        run: cargo test --locked
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Make the .deb and .rpm packages
+        working-directory: rust/crates/pr2bar
+        run: cargo tauri build --bundles deb,rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr2bar-linux
+          path: |
+            rust/target/release/bundle/deb/*.deb
+            rust/target/release/bundle/rpm/*.rpm
+      - name: Attach the packages to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The macOS job may be creating the same release at the same moment.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file ../docs/release-notes.md ||
+            sleep 10
+          gh release upload "$GITHUB_REF_NAME" target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm --clobber
