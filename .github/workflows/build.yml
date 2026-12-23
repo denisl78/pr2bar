@@ -12,8 +12,8 @@ permissions:
 
 jobs:
   linux:
-    # The oldest supported Ubuntu, so that the packages also install on older systems.
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:43
     # Read only: the build runs code from hundreds of crates.
     permissions:
       contents: read
@@ -21,14 +21,14 @@ jobs:
       run:
         working-directory: rust
     steps:
+      - name: Install Rust and the libraries
+        working-directory: /   # rust/ isn't there before the checkout
+        run: >
+          dnf install -y --setopt=install_weak_deps=False git rust cargo python3
+          webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel dbus-devel
       - uses: actions/checkout@v4
         with:
           persist-credentials: false   # no token left in .git/config for build scripts to find
-      - name: Install the libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev pkg-config
-      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
