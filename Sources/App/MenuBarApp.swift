@@ -59,7 +59,14 @@ private struct PageModel: Encodable {
     var restartAgents: [String]
     var update: Update?
     var checkForUpdates: Bool
+    var found: [FoundPR]
+    var reviews: [FoundPR]
+    var find: Find
+    var repos: [String]
+    var findProblems: [Discovery.Problem]
+    var scopeNote: Bool
 
+    struct Find: Encodable { var mine: Bool; var add: Bool; var reviews: Bool; var notify: Bool; var count: Bool }
     struct Update: Encodable { var version: String; var installable: Bool; var installing: Bool; var problem: String? }
 }
 
@@ -70,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     private let client: PRClient
     private let refresher: Refresher
     private let notifier = Notifier()
+    private let discovery: Discovery
 
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
@@ -82,6 +90,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     private var nextRefresh = Date.distantPast
     private var handledRequest: Date?
     private var undo = Removed()
+    private var undoFound: (() -> Void)?            // for an ignored or hidden pull request
+    private var finding = false
+    private var findAgain = false
+    private var nextFind = Date.distantPast
     private var notificationsBlocked = false
     private var watcher: DispatchSourceFileSystemObject?
 
@@ -104,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         let credentials = self.credentials
         client = PRClient { credentials.credential(for: $0) }
         refresher = Refresher(store: store, client: client)
+        discovery = Discovery(directory: store.directory)
         super.init()
     }
 
@@ -277,7 +290,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
                                            notificationsBlocked: notificationsBlocked, version: version, guide: !guideDone,
                                            agents: agents, busyAgents: Array(busyAgents), restartAgents: Array(restartAgents),
                                            update: release.map { .init(version: $0.version, installable: builtHere, installing: updater != nil, problem: updateProblem) },
-                                           checkForUpdates: checkForUpdates)) + ")")
+                                           checkForUpdates: checkForUpdates, found: preference("findMine") ? discovery.new : [], reviews: discovery.reviews,
+                                           find: .init(mine: preference("findMine"), add: preference("addFound"), reviews: preference("reviews"),
+                                                       notify: preference("reviewNotify"), count: preference("reviewCount")),
+                                           repos: discovery.saved.repos, findProblems: discovery.problems,
+                                           scopeNote: !UserDefaults.standard.bool(forKey: "scopeNoteOff"))) + ")")
     }
 
     private func service(of host: String, in s: AppState) -> Service {
@@ -325,9 +342,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
 
     private func listChanged() {
         let s = state()
-        let ready = s.prs.filter { $0.snapshot?.status == .ready }.count
-        statusItem.button?.title = ready > 0 ? " \(ready)" : ""
-        statusItem.button?.toolTip = ready > 0 ? "\(ready) ready to merge" : "pr2bar"
+        discovery.remember(s.prs.map(\.key))
+        let ready = s.prs.filter(s.isReady).count
+        let reviews = preference("reviews") ? discovery.waiting.count : 0
+        let shown = ready + (preference("reviewCount") ? reviews : 0)
+        statusItem.button?.title = shown > 0 ? " \(shown)" : ""
+        let parts = [ready > 0 ? "\(ready) ready to merge" : nil, reviews > 0 ? "\(reviews) to review" : nil].compactMap { $0 }
+        statusItem.button?.toolTip = parts.isEmpty ? "pr2bar" : parts.joined(separator: ", ")
         push()
         if let asked = s.refreshRequestedAt, asked > (handledRequest ?? .distantPast) {
             handledRequest = asked
@@ -341,10 +362,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
 
     @objc private func tick() {
         if checkForUpdates, Date() >= nextUpdateCheck { lookForUpdate() }
+        if Date() >= nextFind { find() }
         if Date() >= nextRefresh { refresh() } else if popover.isShown { push() }
     }
-    @objc private func didWake() { nextRefresh = Date().addingTimeInterval(5) }
-    @objc private func checkNow() { refresh() }
+    @objc private func didWake() { nextRefresh = Date().addingTimeInterval(5); nextFind = nextRefresh }
+    @objc private func checkNow() { refresh(); find() }
 
     private func refresh(onlyNew: Bool = false) {
         if refreshing {
@@ -361,6 +383,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
             if s.settings.notifications, let events = outcome?.events, !events.isEmpty { notifier.show(events) }
             if refreshAgain { refreshAgain = false; refresh() } else { listChanged() }
         }
+    }
+
+    // MARK: Finding pull requests
+
+    private static let onByDefault = ["findMine", "reviews", "reviewNotify"]
+    private func preference(_ name: String) -> Bool {
+        UserDefaults.standard.object(forKey: name) as? Bool ?? Self.onByDefault.contains(name)
+    }
+
+    /// Looks for the user's own pull requests and the ones that wait for their review, on every connected server.
+    private func find() {
+        if finding { findAgain = true; return }
+        let s = state(), mine = preference("findMine"), reviews = preference("reviews")
+        let hosts = mine || reviews ? credentials.hosts.filter { credentials.credential(for: $0) != nil } : []
+        let searches = Dictionary(uniqueKeysWithValues: Set(hosts).map { ($0, discovery.search(for: s, host: $0, mine: mine, reviews: reviews)) })
+        let services = searches.keys.reduce(into: [String: Service]()) { $0[$1] = service(of: $1, in: s) }
+        nextFind = Date().addingTimeInterval(Discovery.interval(for: Array(searches.values)))
+        finding = true
+        Task { @MainActor in
+            var results: [String: Result<Findings, ServiceError>] = [:]
+            for (host, search) in searches {
+                do { results[host] = .success(try await client.discover(services[host] ?? .bitbucket, host: host, search: search)) }
+                catch let error as ServiceError {
+                    results[host] = .failure(error)
+                    if case .rateLimited(let wait) = error { nextFind = max(nextFind, Date().addingTimeInterval(wait)) }
+                } catch { results[host] = .failure(.offline) }
+            }
+            finding = false
+            let asked = discovery.take(results, services: services, tracked: Set(state().prs.map(\.key)), reviewsOn: reviews)
+            if !asked.isEmpty, preference("reviewNotify") { notifier.show(Discovery.events(for: asked)) }
+            if mine, preference("addFound") { addFound(discovery.new.map(\.key), groupID: nil) }
+            listChanged()
+            if findAgain { findAgain = false; find() }
+        }
+    }
+
+    @discardableResult
+    private func addFound(_ keys: [String], groupID: String?) -> Int {
+        let links = discovery.new.filter { keys.contains($0.key) }.flatMap { PRLink.find(in: $0.url) }
+        guard !links.isEmpty else { return 0 }
+        return edit { $0.add(links, groupID: groupID).added.count } ?? 0
     }
 
     // MARK: Actions from the page
@@ -424,6 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
                 s.remove(s.prs.filter { $0.snapshot?.status == .merged && (id.isEmpty || $0.groupID == id) }.map(\.key))
             })
         case "undo":
+            if let again = undoFound { undoFound = nil; again(); listChanged(); return }
             let back = undo
             undo = Removed()
             edit { $0.restore(back) }
@@ -444,7 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
             }
         case "removeGroup":
             let gone = edit { $0.removeGroup(id, keepPRs: body["keep"] as? Bool ?? true) }
-            if let gone, !gone.isEmpty { undo = gone; toast("Removed \(gone.groups.first?.name ?? "group")", undo: true) }
+            if let gone, !gone.isEmpty { undo = gone; undoFound = nil; toast("Removed \(gone.groups.first?.name ?? "group")", undo: true) }
 
         case "checkAgents":
             checkAgents()
@@ -474,8 +538,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
             NSWorkspace.shared.open(updateLog)
         case "merge":
             merge(key: body["key"] as? String ?? "", head: body["head"] as? String, target: body["target"] as? String ?? "")
+        case "setAfter":
+            let ok = edit { $0.setAfter(body["key"] as? String ?? "", (body["after"] as? String).flatMap { $0.isEmpty ? nil : $0 }) }
+            if ok == false { toast("They would end up waiting for each other.") }
+
+        case "addFound":
+            let count = addFound(keys, groupID: groupID)
+            if count > 0 { toast("Added " + plural(count, "pull request")) }
+        case "ignoreFound":
+            discovery.ignore(keys)
+            undoFound = { [weak self] in self?.discovery.offerAgain(keys) }
+            toast("Ignored " + plural(keys.count, "pull request"), undo: true)
+            push()
+        case "hideReview":
+            discovery.hide(keys)
+            undoFound = { [weak self] in self?.discovery.unhide(keys) }
+            toast("Hidden until it no longer needs your review", undo: true)
+            listChanged()
+        case "openFound":
+            let key = body["key"] as? String ?? ""
+            if let pr = (discovery.saved.mine + discovery.saved.reviews).first(where: { $0.key == key }) {
+                popover.performClose(nil)
+                openLink(pr.url)
+            }
+        case "setFind":
+            let name = body["name"] as? String ?? ""
+            guard ["findMine", "addFound", "reviews", "reviewNotify", "reviewCount"].contains(name) else { return }
+            UserDefaults.standard.set(on, forKey: name)
+            listChanged()
+            if name != "reviewNotify", name != "reviewCount" { find() }
+        case "addRepo":
+            guard let repo = Discovery.repo(in: body["text"] as? String ?? "") else { return toast("That isn't a Bitbucket repository link.") }
+            discovery.addRepo(repo)
+            push()
+            find()
+        case "removeRepo":
+            discovery.removeRepo(id)
+            push()
+            find()
+        case "hideScopeNote":
+            UserDefaults.standard.set(true, forKey: "scopeNoteOff")
+            push()
+
         case "refresh":
             refresh()
+            find()
         case "setInterval":
             edit { $0.settings.intervalSeconds = max(60, body["seconds"] as? Int ?? 120) }
             nextRefresh = Date().addingTimeInterval(Refresher.interval(for: state()))
@@ -503,6 +610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         case "removeCredential":
             credentials.remove(body["host"] as? String ?? "")
             push()
+            find()
         default:
             break
         }
@@ -668,6 +776,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
     private func removed(_ gone: Removed?) {
         guard let gone, !gone.isEmpty else { return }
         undo = gone
+        undoFound = nil
         toast("Removed " + plural(gone.prs.count, "pull request"), undo: true)
     }
 
@@ -706,6 +815,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
                 if service == .github { credentials.githubHosts.insert(host) }
                 edit { s in for i in s.prs.indices where s.prs[i].host == host { s.prs[i].error = nil } }
                 refresh()
+                find()
             }
         }
     }

@@ -508,6 +508,94 @@ try await set([G: hub("CLEAN", ["isMergeQueueEnabled": true]), "GQL enqueue": ["
 expect(try await tryMerge(), .accepted, "GitHub: joins the merge queue"); expect(try await merges().last!.array[0].string, "GQL enqueue", "through the queue, not a direct merge")
 try await set(["GQL enqueue": ["data": NSNull(), "errors": [["type": "UNPROCESSABLE", "message": "Pull request is already in the queue"]]]]); expect(try await tryMerge(), .stopped("GitHub didn't merge it: Pull request is already in the queue"), "GitHub: queue refusal")
 
+// MARK: Finding pull requests
+try store.edit { $0 = AppState() }
+let W = "/2.0/workspaces/acme/pullrequests/%7Bme%7D"
+func listed(_ repo: String, _ n: Int, _ title: String, by: String = "Dana", created: String = "2026-01-02T10:00:00.123456+00:00", _ more: [String: Any] = [:]) -> [String: Any] {
+    ["title": title, "created_on": created, "author": ["display_name": by, "uuid": by == "Me" ? "{me}" : "{x}"], "links": ["html": ["href": "https://bitbucket.org/acme/\(repo)/pull-requests/\(n)"]]].merging(more) { $1 }
+}
+func part(_ state: Any = NSNull(), approved: Bool = false) -> [String: Any] { ["participants": [["user": ["uuid": "{other}"], "approved": true], ["user": ["uuid": "{me}"], "approved": approved, "state": state]]] }
+let look2 = Search(workspaces: ["acme"], repos: ["acme/api", "acme/secret", "acme/web"])
+try await set(["/2.0/user": ["uuid": "{me}"], W: ["values": [listed("api", 1, "One", by: "Me"), listed("new", 2, "Two", by: "Me", ["draft": true])]],
+    "/2.0/repositories/acme/api/pullrequests": ["values": [listed("api", 11, "Look at this", part()), listed("api", 12, "Approved by me", part(approved: true)), listed("api", 13, "Sent back", part("changes_requested")), listed("api", 14, "Draft", ["draft": true]), listed("api", 15, "Mine", by: "Me")]],
+    "/2.0/repositories/acme/secret/pullrequests": ["_code": 403], "/2.0/repositories/acme/web/pullrequests": ["values": [Any]()]])
+var hits = try await client.discover(.bitbucket, host: "bitbucket.org", search: look2)
+expect(hits.mine.map(\.title), ["One", "Two"], "my Bitbucket pull requests"); expect(hits.mine.map(\.draft), [false, true], "drafts are marked"); expect(hits.mine[0].since, Date(timeIntervalSince1970: 1767348000), "Bitbucket date")
+expect(hits.reviews.map(\.title), ["Look at this", "Sent back"], "Bitbucket reviews: not approved, draft or my own"); expect(hits.reviews.map(\.changesAsked), [false, true], "whose turn it is")
+let asked2 = JSONValue(data: try await URLSession.shared.data(from: URL(string: base + "/dump")!).0)
+expect(asked2["query /2.0/repositories/acme/api/pullrequests"].string?.removingPercentEncoding, "q=state=\"OPEN\" AND reviewers.uuid=\"{me}\"&fields=+values.participants&pagelen=50&page=1", "only open ones that ask for me")
+expect(asked2["query " + W].string, "state=OPEN&pagelen=50&page=1", "only my open ones")
+try await set(["/2.0/user": ["_code": 403]])
+do { _ = try await client.discover(.bitbucket, host: "bitbucket.org", search: look2); expect(true, false, "missing scope is an error") }
+catch let e as ServiceError { expect(e.message(.bitbucket), "To find your pull requests, the token also needs read:user:bitbucket", "missing scope is named") }
+let DD = "/rest/api/1.0/dashboard/pull-requests?state=OPEN&limit=100&role="
+func dcPR(_ n: Int, _ title: String) -> [String: Any] { ["title": title, "createdDate": 1767348000000, "author": ["user": ["displayName": "Dana"]], "links": ["self": [["href": "https://git.corp.io/projects/OPS/repos/deploy/pull-requests/\(n)"]]]] }
+try await set([DD + "AUTHOR": ["values": [dcPR(1, "Mine")]], DD + "REVIEWER&participantStatus=UNAPPROVED": ["values": [dcPR(2, "Look")]], DD + "REVIEWER&participantStatus=NEEDS_WORK": ["values": [dcPR(3, "Back")]]])
+hits = try await client.discover(.bitbucket, host: "git.corp.io", search: Search())
+expect(hits.mine.map(\.key), ["git.corp.io/projects/ops/repos/deploy/pull-requests/1"], "Data Center: mine"); expect(hits.reviews.map(\.changesAsked), [false, true], "Data Center: reviews"); expect(hits.mine[0].since, Date(timeIntervalSince1970: 1767348000), "Data Center date")
+
+func node(_ n: Int, _ title: String, latest: String? = nil, asked: String? = nil, host: String = "github.com") -> [String: Any] {
+    ["url": "https://\(host)/acme/web/pull/\(n)", "title": title, "isDraft": false, "createdAt": "2026-01-01T10:00:00Z", "author": ["login": "dana", "name": "Dana"],
+     "viewerLatestReview": latest.map { ["state": $0] as Any } ?? NSNull(), "timelineItems": ["nodes": asked.map { [["createdAt": $0]] } ?? []]]
+}
+func found(_ mine: [[String: Any]], _ asked: [[String: Any]] = [], _ reviewed: [[String: Any]] = []) -> [String: Any] { ["data": ["mine": ["nodes": mine], "asked": ["nodes": asked], "reviewed": ["nodes": reviewed]]] }
+try await set(["GQL search": found([node(1, "Mine"), node(9, "Elsewhere", host: "evil.example")], [node(2, "Look", asked: "2026-01-03T10:00:00Z"), node(3, "Asked again", latest: "CHANGES_REQUESTED")],
+                                   [node(3, "Asked again", latest: "CHANGES_REQUESTED"), node(4, "Back", latest: "CHANGES_REQUESTED"), node(5, "Somebody else did", latest: "APPROVED")])])
+hits = try await client.discover(.github, host: "github.com", search: Search())
+expect(hits.mine.map(\.title), ["Mine"], "GitHub: mine, and only links to the server that was asked"); expect(hits.reviews.map(\.title), ["Look", "Asked again", "Back"], "GitHub: reviews"); expect(hits.reviews.map(\.changesAsked), [false, false, true], "GitHub: whose turn it is")
+expect(hits.reviews[0].since, Date(timeIntervalSince1970: 1767434400), "GitHub: waits since it was asked")
+let searched = JSONValue(data: try await URLSession.shared.data(from: URL(string: base + "/dump")!).0)["searched"]
+expect(searched["asked"].string, "is:pr is:open archived:false draft:false review-requested:@me", "GitHub search"); expect(searched["mine"].string, "is:pr is:open archived:false author:@me", "GitHub search for mine")
+
+// What is kept between looks
+let finds = Discovery(directory: dir), github = ["github.com": Service.github]
+func f(_ n: Int, changes: Bool = false) -> FoundPR { FoundPR(link: "https://github.com/acme/web/pull/\(n)", host: "github.com", title: "T\(n)", author: "Dana", since: Date(timeIntervalSince1970: Double(n)), changesAsked: changes)! }
+func take(_ mine: [FoundPR], _ reviews: [FoundPR] = [], tracked: [FoundPR] = []) -> [Int] {
+    finds.take(["github.com": .success(Findings(mine: mine, reviews: reviews))], services: github, tracked: Set(tracked.map(\.key)), reviewsOn: true).map(\.number)
+}
+finds.remember([f(1).key])
+expect(take([f(1), f(2), f(3)], [f(7)], tracked: [f(1)]), [], "the first look never notifies"); expect(finds.new.map(\.number), [3, 2], "new ones, newest first")
+finds.ignore([f(2).key]); expect(finds.new.map(\.number), [3], "ignored")
+expect(take([f(1), f(2), f(3)], [f(7), f(8)]), [8], "a new request notifies once"); expect(finds.new.map(\.number), [3], "one that was taken out of the list isn't offered again")
+expect(take([f(1), f(2), f(3)], [f(7), f(8)]), [], "not twice")
+finds.hide([f(7).key]); expect(finds.waiting.map(\.number), [8], "hidden")
+expect(take([f(3)], [f(7, changes: true), f(8, changes: true)]), [], "my answer is quiet"); expect(finds.waiting.count, 0, "it's the author's turn"); expect(finds.reviews.map(\.number), [8], "and shown as such")
+expect(take([f(3)], [f(8)]), [8], "asked again after changes"); expect(finds.saved.hidden, [], "forgets hidden ones that are done"); expect(finds.saved.known, [], "and closed ones")
+expect(finds.take(["github.com": .failure(.offline)], services: github, tracked: [], reviewsOn: true), [], "offline"); expect(finds.waiting.map(\.number), [8], "keeps what it knew"); expect(finds.problems.map(\.text), ["Can't reach GitHub"], "and says so")
+expect(Discovery(directory: dir).waiting.map(\.number), [8], "survives a restart")
+_ = finds.take([:], services: [:], tracked: [], reviewsOn: true); expect(finds.saved.reviews.count + finds.saved.mine.count, 0, "nothing left without an account")
+expect(Discovery.events(for: [f(8)]), [ChangeEvent(key: "github.com/acme/web/pull/8", url: "https://github.com/acme/web/pull/8", title: "Review requested", subtitle: "web #8", body: "T8\nBy Dana")], "review event")
+expect(Discovery.events(for: (1...5).map { f($0) }).map(\.title), ["5 pull requests need your review"], "many at once are one notification")
+expect(["https://bitbucket.org/Acme/Gateway/src/main/", "acme/gateway", "https://bitbucket.org/acme/gateway.git", "bitbucket.org/acme", "https://github.com/a/b", "hello"].map { Discovery.repo(in: $0) }, ["acme/gateway", "acme/gateway", "acme/gateway", nil, nil, nil], "repository links")
+finds.addRepo("other/tools"); var some = AppState(); _ = some.add(PRLink.find(in: "https://bitbucket.org/Acme/api/pull-requests/1 https://bitbucket.org/Acme/api/pull-requests/2 https://github.com/a/b/pull/1"), groupID: nil)
+let plan = finds.search(for: some, host: "bitbucket.org", mine: true, reviews: true); expect(plan.repos, ["acme/api", "other/tools"], "which repositories"); expect(plan.workspaces, ["acme", "other"], "which workspaces")
+expect([Discovery.interval(for: [plan]), Discovery.interval(for: [Search(repos: (1...100).map { "a/\($0)" })])], [600, 1200], "how often it looks")
+
+// MARK: Merge order
+try store.edit { $0 = AppState() }
+let first = "github.com/acme/web/pull/21", second = "github.com/acme/web/pull/22", third = "github.com/acme/web/pull/23"
+_ = try store.edit { s in s.add([21, 22, 23].flatMap { PRLink.find(in: "https://github.com/acme/web/pull/\($0)") }, groupID: nil) }
+expect(try store.edit { $0.setAfter(second, first) }, true, "set"); expect(try store.edit { $0.setAfter(third, second) }, true, "a chain"); expect(try store.edit { $0.setAfter(first, third) }, false, "no circles"); expect(try store.edit { $0.setAfter(first, first) }, false, "not itself")
+func order(_ states: [Int: [String: Any]]) async throws -> [ChangeEvent] { try await set(Dictionary(uniqueKeysWithValues: states.map { ("GQL acme/web/\($0.key)", $0.value) })); return try await refresher.run().events }
+_ = try await order([21: hub("BLOCKED"), 22: hub("BLOCKED"), 23: hub("CLEAN")])
+expect(try store.read().prs.map { try! store.read().isReady($0) }, [false, false, false], "ready, but waiting")
+expect(try await order([22: hub("CLEAN")]).map(\.title), [], "no \"ready\" while it waits")
+expect(try await refresher.merge(key: second, head: "aaa", target: "main"), .stopped("Not merged, web #21 has to be merged first"), "can't be merged early")
+expect(try await order([21: hub("CLEAN")]).map(\.subtitle), ["web #21"], "the first one is announced")
+let released = try await order([21: hub("CLEAN", ["state": "MERGED"])])
+expect(released.map { $0.title + " " + $0.subtitle }, ["Merged web #21", "Ready to merge web #22"], "then the next one"); expect(released.last?.body, "Add search\nweb #21 is merged", "and why")
+expect(try store.read().prs.map { try! store.read().isReady($0) }, [false, true, false], "one at a time"); expect(try await order([:]).count, 0, "announced once")
+_ = try store.edit { $0.remove([second]) }; expect(try store.read().prs.map { try! store.read().isReady($0) }, [false, true], "taking it out of the list ends the wait")
+_ = try store.edit { s in _ = s.setAfter(third, nil); return s.add(PRLink.find(in: "https://github.com/acme/web/pull/22"), groupID: nil) }
+func tool(_ args: [String: Any], name: String = "wait_for") throws -> String {
+    let reply = MCPServer(store: store, session: nil).handle(try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": name, "arguments": args]]))!
+    return JSONValue(data: reply)["result"]["content"].array.first?["text"].string ?? ""
+}
+expect(JSONValue(data: Data(try tool(["link": "web#22", "after": "https://github.com/acme/web/pull/23"]).utf8))["after"].string, "https://github.com/acme/web/pull/23", "agents can set the order")
+expect(try tool(["link": "web#23", "after": "web#22"]), "They would end up waiting for each other.", "but not a circle"); expect(try tool(["link": "web#99", "after": ""]), "Not tracked: web#99. Add it with add_prs first.", "or an unknown one")
+expect(try tool([:], name: "list_prs").contains("\"waiting_for\" : \"https://github.com/acme/web/pull/23\""), true, "agents see what it waits for")
+_ = try tool(["link": "web#22", "after": ""]); expect(try store.read().prs.last?.after, nil, "and can undo it")
+
 // MARK: Two writers at once
 try store.edit { $0 = AppState() }
 DispatchQueue.concurrentPerform(iterations: 60) { i in

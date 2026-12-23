@@ -42,8 +42,7 @@ enum Changes {
         }
         guard let headline else { return nil }
         if reason == headline || new.status == .merged || new.status == .declined { reason = nil }
-        let repo = pr.repo.split(separator: "/").last.map(String.init) ?? pr.repo
-        return ChangeEvent(key: pr.key, url: pr.url, title: headline, subtitle: "\(repo) #\(pr.number)",
+        return ChangeEvent(key: pr.key, url: pr.url, title: headline, subtitle: pr.label,
                            body: [new.title, reason].compactMap { $0 }.joined(separator: "\n"))
     }
 

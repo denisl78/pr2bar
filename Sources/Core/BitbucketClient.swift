@@ -48,6 +48,68 @@ extension PRClient {
         return StatusMapper.server(pr: pr, merge: try await merge, builds: builds)
     }
 
+    // MARK: Finding pull requests
+
+    func cloudDiscover(_ search: Search) async throws -> Findings {
+        let host = "bitbucket.org", root = (baseOverride ?? "https://api.bitbucket.org") + "/2.0"
+        let me: String
+        do {
+            guard let id = try await get(root + "/user", host: host)["uuid"].string else { throw ServiceError.badAnswer }
+            me = id
+        } catch ServiceError.noAccess { throw ServiceError.needsUserScope }
+
+        /// A repository or workspace that this token can't read is left out.
+        func pages(_ url: String) async throws -> [JSONValue] {
+            var all: [JSONValue] = []
+            for page in 1...4 {
+                guard let part = try await optional(url + "&pagelen=50&page=\(page)", host: host)?["values"].array else { break }
+                all += part
+                if part.count < 50 { break }
+            }
+            return all
+        }
+        func found(_ pr: JSONValue, changesAsked: Bool = false) -> FoundPR? {
+            FoundPR(link: pr["links"]["html"]["href"].string, host: host, title: pr["title"].string, author: pr["author"]["display_name"].string,
+                    since: serviceDate(pr["created_on"].string), draft: pr["draft"].bool ?? false, changesAsked: changesAsked)
+        }
+        var out = Findings()
+        if search.mine {
+            for workspace in search.workspaces {
+                out.mine += try await pages(root + "/workspaces/\(escape(workspace))/pullrequests/\(escape(me))?state=OPEN").compactMap { found($0) }
+            }
+        }
+        if search.reviews {
+            let query = escape("state=\"OPEN\" AND reviewers.uuid=\"\(me)\"")
+            for repo in search.repos {
+                let path = repo.split(separator: "/").map { escape(String($0)) }.joined(separator: "/")
+                for pr in try await pages(root + "/repositories/\(path)/pullrequests?q=\(query)&fields=%2Bvalues.participants") {
+                    let mine = pr["participants"].array.first { $0["user"]["uuid"].string == me }
+                    if pr["draft"].bool == true || pr["author"]["uuid"].string == me || mine?["approved"].bool == true { continue }
+                    if let pr = found(pr, changesAsked: mine?["state"].string == "changes_requested") { out.reviews.append(pr) }
+                }
+            }
+        }
+        return out
+    }
+
+    func serverDiscover(host: String, search: Search) async throws -> Findings {
+        let url = (baseOverride ?? "https://\(host)\(search.contextPath)") + "/rest/api/1.0/dashboard/pull-requests?state=OPEN&limit=100&role="
+        func list(_ role: String, changesAsked: Bool = false) async throws -> [FoundPR] {
+            try await get(url + role, host: host)["values"].array.compactMap { pr in
+                FoundPR(link: pr["links"]["self"].array.first?["href"].string, host: host, title: pr["title"].string,
+                        author: pr["author"]["user"]["displayName"].string, since: pr["createdDate"].int.map { Date(timeIntervalSince1970: Double($0) / 1000) },
+                        draft: pr["draft"].bool ?? false, changesAsked: changesAsked)
+            }
+        }
+        var out = Findings()
+        if search.mine { out.mine = try await list("AUTHOR") }
+        if search.reviews {
+            out.reviews = try await list("REVIEWER&participantStatus=UNAPPROVED") + list("REVIEWER&participantStatus=NEEDS_WORK", changesAsked: true)
+            out.reviews.removeAll(where: \.draft)
+        }
+        return out
+    }
+
     // MARK: Merging
 
     /// Merges with the repository's default strategy.
@@ -103,7 +165,7 @@ extension PRClient {
     }
 
     /// For extra details: a refusal gives nil, but a bad token, rate limit or lost network still counts as a failure.
-    private func optional(_ url: String, host: String) async throws -> JSONValue? {
+    func optional(_ url: String, host: String) async throws -> JSONValue? {
         do { return try await get(url, host: host) }
         catch ServiceError.noAccess { return nil }
         catch ServiceError.notFound { return nil }

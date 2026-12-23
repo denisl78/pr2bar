@@ -67,7 +67,11 @@ struct TrackedPR: Codable {
     var baseline: Status?
     /// The coding agent session it was added from, if any.
     var session: AgentSession?
+    /// The pull request that has to be merged before this one.
+    var after: String?
 
+    /// "payments-api #12"
+    var label: String { "\(repo.split(separator: "/").last.map(String.init) ?? repo) #\(number)" }
     var service: Service { PRLink.find(in: url).first?.service ?? .bitbucket }
     /// Nothing more can happen to it, so it isn't checked again. A closed pull request on GitHub can be reopened.
     var isSettled: Bool {
@@ -156,6 +160,29 @@ extension AppState {
             if let id = p.groupID, !groups.contains(where: { $0.id == id }) { p.groupID = nil }
             prs.append(p)
         }
+    }
+
+    // MARK: Merge order
+
+    /// The pull request this one still waits for. Nothing once that is merged or no longer in the list.
+    func blocker(of pr: TrackedPR) -> TrackedPR? {
+        guard let key = pr.after, pr.snapshot?.status.isFinal != true, let first = prs.first(where: { $0.key == key }),
+              first.snapshot?.status != .merged else { return nil }
+        return first
+    }
+    func isReady(_ pr: TrackedPR) -> Bool { pr.snapshot?.status == .ready && blocker(of: pr) == nil }
+
+    /// Returns false, and changes nothing, if the two would end up waiting for each other.
+    mutating func setAfter(_ key: String, _ first: String?) -> Bool {
+        guard let i = prs.firstIndex(where: { $0.key == key }) else { return false }
+        var next = first, seen = Set<String>()
+        while let k = next, seen.insert(k).inserted {
+            if k == key { return false }
+            next = prs.first { $0.key == k }?.after
+        }
+        if let first, !prs.contains(where: { $0.key == first }) { return false }
+        prs[i].after = first
+        return true
     }
 
     func group(named name: String) -> Group? {
