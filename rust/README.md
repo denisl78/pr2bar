@@ -24,7 +24,7 @@ On Wayland the app runs through XWayland, so its window can open by the panel; s
 It follows GNOME's dark style.
 
 On Fedora the libraries are `sudo dnf install webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel`.
-On Linux a click on it opens a menu: choose Open pr2bar for the list. Open at login is in Settings.
+A left click opens the list, a right click shows the menu. Open at login is in Settings.
 
 ## Build and test
 

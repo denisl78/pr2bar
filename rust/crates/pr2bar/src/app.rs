@@ -86,8 +86,9 @@ enum UndoFound {
 struct Ui {
     page_ready: bool,
     height: f64,
-    shown_at: Option<Instant>,
     hidden_at: Option<Instant>,
+    /// Since it was last shown. A window opened from another process may get the focus late or not at all.
+    had_focus: bool,
     undo: Removed,
     ready_item: Option<MenuItem<Wry>>,
     /// The icon without a number, as RGBA, and its width.
@@ -193,8 +194,10 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .build()?;
     let handle = app.clone();
     window.on_window_event(move |event| match event {
-        // Like the macOS popover: it goes away when you click elsewhere.
-        WindowEvent::Focused(false) if ui(&shared(&handle)).shown_at.is_some_and(|t| t.elapsed() > Duration::from_millis(400)) => hide(&handle),
+        WindowEvent::Focused(true) => ui(&shared(&handle)).had_focus = true,
+        // Like the macOS popover: it goes away when you click elsewhere. Only once it had the focus,
+        // so that a window manager that hands the focus over late doesn't close it right away.
+        WindowEvent::Focused(false) if ui(&shared(&handle)).had_focus => hide(&handle),
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             hide(&handle);
@@ -205,8 +208,10 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    // On Linux pr2bar makes its own icon, so that a left click opens the window: a StatusNotifier icon where the
+    // desktop has a host for them, otherwise an X11 tray icon. Tauri's is the last resort.
     #[cfg(target_os = "linux")]
-    if crate::xtray::wanted() {
+    {
         let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
         {
             let shared = shared(app);
@@ -214,6 +219,13 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             ui.icon = icon.rgba().to_vec();
             ui.icon_size = icon.width();
         }
+        if !crate::xtray::wanted() && crate::sni::create(app, icon.rgba(), icon.width()) {
+            return Ok(());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if crate::xtray::wanted() {
+        let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
         let (left, check, quit) = (app.clone(), app.clone(), app.clone());
         crate::xtray::create(
             icon.rgba(),
@@ -260,7 +272,7 @@ fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("main")
 }
 
-fn toggle(app: &AppHandle) {
+pub(crate) fn toggle(app: &AppHandle) {
     match window(app) {
         Some(w) if w.is_visible().unwrap_or(false) => hide(app),
         // This same click has just closed it, by taking the focus away.
@@ -269,12 +281,12 @@ fn toggle(app: &AppHandle) {
     }
 }
 
-fn show(app: &AppHandle) {
+pub(crate) fn show(app: &AppHandle) {
     let Some(w) = window(app) else { return };
     let height = {
         let shared = shared(app);
         let mut ui = ui(&shared);
-        ui.shown_at = Some(Instant::now());
+        ui.had_focus = false;
         ui.height
     };
     place(&w, height);
@@ -370,6 +382,9 @@ fn list_changed(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     {
         let (picture, tooltip, summary) = (picture.clone(), tooltip.clone(), summary.clone());
+        if crate::sni::exists() {
+            crate::sni::update(picture.as_ref().map(|(rgba, size)| (rgba.as_slice(), *size)), &tooltip, &summary);
+        }
         let _ = app.run_on_main_thread(move || {
             if crate::xtray::exists() {
                 crate::xtray::update(picture.as_ref().map(|(rgba, size)| (rgba.as_slice(), *size)), &tooltip, &summary);
@@ -419,7 +434,7 @@ fn tick_every_10_seconds(app: AppHandle) {
 }
 
 /// `only_new` checks just the pull requests that were never checked.
-fn refresh(app: &AppHandle, only_new: bool) {
+pub(crate) fn refresh(app: &AppHandle, only_new: bool) {
     let shared = shared(app);
     {
         let mut ui = ui(&shared);
