@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(target_os = "linux")]
+mod desktop;
 
 use pr2bar_core::{AgentSession, Store, mcp::McpServer};
 use std::process::ExitCode;
@@ -24,5 +26,7 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(target_os = "linux")]
+    desktop::prefer_x11();
     app::run(store)
 }

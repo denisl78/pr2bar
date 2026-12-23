@@ -17,7 +17,13 @@ Needs Rust 1.89 or later (https://rustup.rs) and, on Ubuntu or Debian:
 Then `bash install-linux.sh`. It puts `pr2bar` in `~/.local/bin`, adds it to the applications menu, and opens it.
 `bash install-linux.sh --remove` takes it out again and keeps your list.
 
-The icon shows in the panel's notification area (MATE, Xfce, KDE; on GNOME with the AppIndicator extension).
+The icon shows in the panel's notification area on MATE, Xfce and KDE. GNOME has no tray of its own: Ubuntu adds
+one, and on Fedora install the "AppIndicator and KStatusNotifierItem Support" extension
+(`sudo dnf install gnome-shell-extension-appindicator`, then log out and in).
+On Wayland the app runs through XWayland, so its window can open by the panel; set `GDK_BACKEND` to choose otherwise.
+It follows GNOME's dark style.
+
+On Fedora the libraries are `sudo dnf install webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel`.
 On Linux a click on it opens a menu: choose Open pr2bar for the list. Open at login is in Settings.
 
 ## Build and test
