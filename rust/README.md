@@ -1,6 +1,6 @@
 # pr2bar in Rust
 
-pr2bar for Linux now, and later macOS and Windows.
+pr2bar for Linux, and later macOS and Windows. To try it on a Mac, see [macOS](../README.md#macos).
 
 | Crate | What |
 | --- | --- |
@@ -44,7 +44,7 @@ It puts `pr2bar` in `~/.local/bin`, adds it to the applications menu, and opens 
 it rebuilds and restarts the app. `bash install-linux.sh --remove` takes it out again and keeps your list.
 
 To make the packages yourself: `cargo install tauri-cli --version "^2" --locked`, then in `crates/pr2bar`,
-`cargo tauri build --bundles deb,rpm`. They are in `target/release/bundle`.
+`cargo build --release --locked`, which also makes the app's page, and `cargo tauri build --bundles deb,rpm`. They are in `target/release/bundle`.
 
 ### In the panel
 
