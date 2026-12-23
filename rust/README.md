@@ -38,9 +38,15 @@ On Linux a click on it opens a menu: choose Open pr2bar for the list. Open at lo
 The list is in `~/.local/share/pr2bar` on Linux, `~/Library/Application Support/pr2bar` on macOS, or `$PR2BAR_HOME`.
 Tokens are in the system keyring (GNOME Keyring or KWallet on Linux), never in that folder.
 
+## Troubleshooting
+
+`PR2BAR_DEBUG=1 pr2bar` writes each answer's status and rate limit headers to stderr, never a token.
+
+Bitbucket Cloud allows only a few merge-check requests a minute per token. When it says no, pull requests keep their
+last status and are checked again a minute later, the ones that waited longest first.
+
 ## Still to port
 
-- Finding your own pull requests and the ones that wait for your review (`Discovery.swift`)
 - Agent setup, with each agent's config path per system (Claude desktop: `~/.config/Claude` on Linux)
 - Opening sessions in Orca (`orca-ide` on Linux) and T3 Code
 - Updates from the app

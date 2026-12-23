@@ -12,6 +12,8 @@ use std::sync::Mutex;
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub events: Vec<ChangeEvent>,
+    /// Some were left for later because a server asked to slow down: check again this many seconds from now.
+    pub check_again_in: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,14 +28,21 @@ pub struct Refresher {
     pub client: Client,
     /// Hosts whose request limit was reached, and when to ask them again. Others carry on.
     pub paused_until: Mutex<HashMap<String, f64>>,
+    /// Hosts that refused only extra details, such as merge checks, and until when.
+    pub details_paused_until: Mutex<HashMap<String, f64>>,
 }
 
 /// How many pull requests are checked at once.
 const AT_ONCE: usize = 4;
 
+/// Bitbucket Cloud turns away bursts with 429 long before its hourly limit, so it gets fewer at a time.
+fn at_once_on(host: &str) -> usize {
+    if host == "bitbucket.org" { 2 } else { AT_ONCE }
+}
+
 impl Refresher {
     pub fn new(client: Client) -> Refresher {
-        Refresher { client, paused_until: Mutex::new(HashMap::new()) }
+        Refresher { client, paused_until: Mutex::new(HashMap::new()), details_paused_until: Mutex::new(HashMap::new()) }
     }
 
     /// Bitbucket Cloud allows roughly 1,000 requests an hour and a check costs three per open pull request.
@@ -58,6 +67,12 @@ impl Refresher {
             .into_iter()
             .filter(|p| if only_new { p.snapshot.is_none() && p.error.is_none() } else { !p.is_settled() })
             .collect();
+        // The ones that waited longest first, so that a server's limit never leaves the same ones out every time.
+        let mut targets = targets;
+        targets.sort_by(|a, b| {
+            let at = |p: &TrackedPr| p.snapshot.as_ref().map_or(0.0, |s| s.fetched_at);
+            at(a).total_cmp(&at(b))
+        });
         let started = now();
         let mut results: HashMap<String, Result<Snapshot, ServiceError>> = HashMap::new();
         let mut waiting: VecDeque<(String, String, PrLink)> = VecDeque::new();
@@ -74,16 +89,43 @@ impl Refresher {
             }
         }
 
-        let queue = Mutex::new(waiting);
+        // The queue, and how many are under way per host.
+        let queue = Mutex::new((waiting, HashMap::<String, usize>::new()));
         let found = Mutex::new(Vec::new());
+        let next = || loop {
+            let mut q = queue.lock().unwrap();
+            let (waiting, busy) = &mut *q;
+            if waiting.is_empty() {
+                return None;
+            }
+            let free = waiting.iter().position(|(_, host, _)| busy.get(host).copied().unwrap_or(0) < at_once_on(host));
+            if let Some(i) = free {
+                let item = waiting.remove(i).unwrap();
+                *busy.entry(item.1.clone()).or_default() += 1;
+                return Some(item);
+            }
+            drop(q);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let done = |host: &str| {
+            if let Some(n) = queue.lock().unwrap().1.get_mut(host) {
+                *n -= 1;
+            }
+        };
         std::thread::scope(|s| {
             for _ in 0..AT_ONCE {
                 s.spawn(|| {
-                    loop {
-                        let Some((key, host, link)) = queue.lock().unwrap().pop_front() else { break };
+                    while let Some((key, host, link)) = next() {
                         // A host may have reached its limit while this one waited.
                         if let Some(until) = self.paused().get(&host).filter(|u| **u > now()) {
                             found.lock().unwrap().push((key, Err(ServiceError::RateLimited(until - now()))));
+                            done(&host);
+                            continue;
+                        }
+                        let details = self.details_paused_until.lock().unwrap().get(&host).copied().filter(|u| *u > now());
+                        if let Some(until) = details {
+                            found.lock().unwrap().push((key, Err(ServiceError::DetailsLimited(until - now()))));
+                            done(&host);
                             continue;
                         }
                         let result = self.client.snapshot(&link);
@@ -92,7 +134,13 @@ impl Refresher {
                             let until = paused.get(&host).copied().unwrap_or(0.0).max(now() + wait);
                             paused.insert(host.clone(), until);
                         }
+                        if let Err(ServiceError::DetailsLimited(wait)) = &result {
+                            let mut paused = self.details_paused_until.lock().unwrap();
+                            let until = paused.get(&host).copied().unwrap_or(0.0).max(now() + wait.max(60.0));
+                            paused.insert(host.clone(), until);
+                        }
                         found.lock().unwrap().push((key, result));
+                        done(&host);
                     }
                 });
             }
@@ -116,6 +164,13 @@ impl Refresher {
                         pr.baseline = changes::next_baseline(pr.baseline, snapshot.status);
                         pr.snapshot = Some(snapshot);
                         pr.error = None;
+                    }
+                    // Left for the next check, soon. One that was never checked says why it has no status yet.
+                    Err(ServiceError::DetailsLimited(wait)) => {
+                        let soonest = outcome.check_again_in.map_or(wait.max(60.0), |w| w.min(wait.max(60.0)));
+                        outcome.check_again_in = Some(soonest);
+                        // One checked before keeps its last status, and no older error.
+                        pr.error = pr.snapshot.is_none().then(|| ServiceError::DetailsLimited(wait).message(pr.service()));
                     }
                     Err(e) => pr.error = Some(e.message(pr.service())),
                 }

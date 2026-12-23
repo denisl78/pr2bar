@@ -1,6 +1,7 @@
 //! Access to Bitbucket and GitHub. Everything is a read, except `merge`, which runs only after the user confirms it.
 //! What each service needs is in bitbucket.rs and github.rs.
 
+use crate::discovery::{Findings, Search};
 use crate::link::{PrLink, Service};
 use crate::models::Snapshot;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -27,6 +28,8 @@ pub enum ServiceError {
     NotFound,
     /// Seconds to wait.
     RateLimited(f64),
+    /// Only an extra detail, such as Bitbucket's merge checks, was refused for now. Seconds to wait.
+    DetailsLimited(f64),
     Offline,
     Server(u16),
     BadAnswer,
@@ -47,6 +50,7 @@ impl ServiceError {
             Self::NoAccess => "The token has no access to this pull request".into(),
             Self::NotFound => "Not found, or the token can't see it".into(),
             Self::RateLimited(_) => format!("{name}'s request limit was reached"),
+            Self::DetailsLimited(_) => format!("{name} asked to slow down. Checking again in a minute"),
             Self::Offline => format!("Can't reach {name}"),
             Self::Server(code) => format!("{name} answered with error {code}"),
             Self::BadAnswer => format!("{name} sent an unexpected answer"),
@@ -130,6 +134,15 @@ impl Client {
         }
     }
 
+    /// The user's open pull requests, and the ones that ask for their review.
+    pub fn discover(&self, service: Service, host: &str, search: &Search) -> Result<Findings> {
+        match service {
+            Service::Github => self.github_discover(host, search),
+            Service::Bitbucket if host == "bitbucket.org" => self.cloud_discover(search),
+            Service::Bitbucket => self.server_discover(host, search),
+        }
+    }
+
     /// Tries a token. None means it works.
     pub fn verify(&self, service: Service, host: &str, context_path: &str, credential: &Credential) -> Option<ServiceError> {
         let result = match service {
@@ -166,6 +179,7 @@ impl Client {
         };
         let response = self.authorized(self.reads.get(url), &cred).send().map_err(|_| ServiceError::Offline)?;
         let status = response.status().as_u16();
+        debug_log(url, status, response.headers());
         match status {
             200..=299 => {
                 let json: Value = response.json().map_err(|_| ServiceError::BadAnswer)?;
@@ -209,4 +223,22 @@ pub(crate) fn read_answer(response: Response) -> Answer {
     let headers = response.headers().clone();
     let text = response.text().unwrap_or_default();
     Answer { code, headers, json: serde_json::from_str(&text).unwrap_or(Value::Null), text }
+}
+
+/// With PR2BAR_DEBUG=1, each answer's status and rate limit headers go to stderr. Never the token.
+fn debug_log(url: &str, status: u16, headers: &HeaderMap) {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("PR2BAR_DEBUG").is_some());
+    if !*ON {
+        return;
+    }
+    let limits: Vec<String> = headers
+        .iter()
+        .filter(|(name, _)| {
+            let n = name.as_str();
+            n.contains("ratelimit") || n == "retry-after" || n.starts_with("x-ratelimit") || n.contains("rate-limit")
+        })
+        .map(|(name, value)| format!("{name}={}", value.to_str().unwrap_or("?")))
+        .collect();
+    let path = url.split('?').next().unwrap_or(url);
+    eprintln!("pr2bar {:.1} {status} {path} {}", crate::models::now() % 1000.0, limits.join(" "));
 }

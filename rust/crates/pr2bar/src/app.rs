@@ -2,16 +2,18 @@
 //!
 //! The page sends actions with `webkit.messageHandlers.app.postMessage`, which build.rs maps to the
 //! `message` command; the app answers by calling `app.update(...)`, `app.toast(...)` and so on in the page.
-//! Finding your own pull requests and the ones to review, agent setup and updates are still to come.
+//! Agent setup, opening sessions and updates are still to come.
 
 use crate::credentials::Credentials;
 use crate::{badge, notify};
 use pr2bar_core::changes::ChangeEvent;
-use pr2bar_core::client::{Client, Credential};
+use pr2bar_core::client::{Client, Credential, ServiceError};
+use pr2bar_core::discovery::{Discovery, Findings, Search};
 use pr2bar_core::models::{Removed, now};
 use pr2bar_core::refresher::{MergeOutcome, Refresher};
 use pr2bar_core::{AppState, PrLink, Service, Status, Store};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -33,7 +35,51 @@ struct Shared {
     store: Store,
     credentials: Credentials,
     refresher: Refresher,
+    discovery: Mutex<Discovery>,
+    prefs: Mutex<Prefs>,
     ui: Mutex<Ui>,
+}
+
+/// The app's own choices, in preferences.json next to the list. The MCP server never reads them.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Prefs {
+    /// Offer the user's own pull requests that aren't in the list.
+    find_mine: bool,
+    /// Add them without asking.
+    add_found: bool,
+    /// Look for pull requests that wait for the user's review.
+    reviews: bool,
+    review_notify: bool,
+    /// Count reviews in the number on the icon.
+    review_count: bool,
+    scope_note_off: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { find_mine: true, add_found: false, reviews: true, review_notify: true, review_count: false, scope_note_off: false }
+    }
+}
+
+impl Prefs {
+    fn path(store: &Store) -> std::path::PathBuf {
+        store.directory.join("preferences.json")
+    }
+    fn load(store: &Store) -> Prefs {
+        std::fs::read(Self::path(store)).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    }
+    fn save(&self, store: &Store) {
+        if let Ok(data) = serde_json::to_vec_pretty(self) {
+            let _ = std::fs::write(Self::path(store), data);
+        }
+    }
+}
+
+/// An ignored or hidden pull request, until Undo.
+enum UndoFound {
+    Ignored(Vec<String>),
+    Hidden(Vec<String>),
 }
 
 #[derive(Default)]
@@ -52,6 +98,10 @@ struct Ui {
     next_refresh: f64,
     /// The last "check now" from the MCP server that was acted on.
     handled_request: Option<f64>,
+    finding: bool,
+    find_again: bool,
+    next_find: f64,
+    undo_found: Option<UndoFound>,
 }
 
 fn shared(app: &AppHandle) -> Arc<Shared> {
@@ -60,6 +110,14 @@ fn shared(app: &AppHandle) -> Arc<Shared> {
 
 fn ui(shared: &Shared) -> MutexGuard<'_, Ui> {
     shared.ui.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn discovery(shared: &Shared) -> MutexGuard<'_, Discovery> {
+    shared.discovery.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn prefs(shared: &Shared) -> Prefs {
+    shared.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn run(mut store: Store) -> ExitCode {
@@ -72,11 +130,17 @@ pub fn run(mut store: Store) -> ExitCode {
     let lookup = credentials.clone();
     let refresher = Refresher::new(Client::new(Arc::new(move |host: &str| lookup.get(host))));
     let handled_request = store.read().ok().and_then(|s| s.refresh_requested_at);
+    // The first search waits for the first check, so the two don't hit a server at the same time.
+    let next_find = now() + 60.0;
+    let discovery = Mutex::new(Discovery::load(store.directory.clone()));
+    let prefs = Mutex::new(Prefs::load(&store));
     let shared = Arc::new(Shared {
         store,
         credentials,
         refresher,
-        ui: Mutex::new(Ui { height: 200.0, handled_request, ..Ui::default() }),
+        discovery,
+        prefs,
+        ui: Mutex::new(Ui { height: 200.0, handled_request, next_find, ..Ui::default() }),
     });
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -256,18 +320,35 @@ fn list_changed(app: &AppHandle) {
     let s = state(app);
     let ready = s.prs.iter().filter(|p| s.is_ready(p)).count();
     let shared = shared(app);
+    let p = prefs(&shared);
+    let reviews = {
+        let mut d = discovery(&shared);
+        d.remember(&s.prs.iter().map(|p| p.key.clone()).collect::<Vec<_>>());
+        if p.reviews { d.waiting().len() } else { 0 }
+    };
+    let shown = ready + if p.review_count { reviews } else { 0 };
+    let mut parts = vec![];
+    if ready > 0 {
+        parts.push(format!("{ready} ready to merge"));
+    }
+    if reviews > 0 {
+        parts.push(format!("{reviews} to review"));
+    }
+    let summary = if parts.is_empty() { "Nothing ready to merge".to_string() } else { parts.join(", ") };
     let (picture, item) = {
         let mut ui = ui(&shared);
-        let changed = ui.shown_count != Some(ready);
-        ui.shown_count = Some(ready);
-        (changed.then(|| (badge::draw(&ui.icon, ui.icon_size, ready), ui.icon_size)), ui.ready_item.clone())
+        let changed = ui.shown_count != Some(shown);
+        ui.shown_count = Some(shown);
+        (changed.then(|| (badge::draw(&ui.icon, ui.icon_size, shown), ui.icon_size)), ui.ready_item.clone())
     };
-    if let (Some((rgba, size)), Some(tray)) = (picture, app.tray_by_id("main")) {
-        let _ = tray.set_icon(Some(Image::new_owned(rgba, size, size)));
-        let _ = tray.set_tooltip(Some(if ready > 0 { format!("{ready} ready to merge") } else { "pr2bar".into() }));
+    if let Some(tray) = app.tray_by_id("main") {
+        if let Some((rgba, size)) = picture {
+            let _ = tray.set_icon(Some(Image::new_owned(rgba, size, size)));
+        }
+        let _ = tray.set_tooltip(Some(if parts.is_empty() { "pr2bar".to_string() } else { summary.clone() }));
     }
     if let Some(item) = item {
-        let _ = item.set_text(if ready > 0 { format!("{ready} ready to merge") } else { "Nothing ready to merge".into() });
+        let _ = item.set_text(summary);
     }
     push(app);
     let asked = s.refresh_requested_at.filter(|asked| Some(*asked) > ui(&shared).handled_request);
@@ -284,7 +365,14 @@ fn list_changed(app: &AppHandle) {
 fn tick_every_10_seconds(app: AppHandle) {
     std::thread::spawn(move || {
         loop {
-            let due = now() >= ui(&shared(&app)).next_refresh;
+            let (due, find_due) = {
+                let shared = shared(&app);
+                let ui = ui(&shared);
+                (now() >= ui.next_refresh, now() >= ui.next_find)
+            };
+            if find_due {
+                find(&app);
+            }
             if due {
                 refresh(&app, false);
             } else if window(&app).is_some_and(|w| w.is_visible().unwrap_or(false)) {
@@ -319,6 +407,10 @@ fn refresh(app: &AppHandle, only_new: bool) {
             }
             std::mem::take(&mut ui.refresh_again)
         };
+        if let Ok(Some(wait)) = outcome.as_ref().map(|o| o.check_again_in) {
+            let mut ui = ui(&shared);
+            ui.next_refresh = ui.next_refresh.min(now() + wait);
+        }
         if let (true, Ok(outcome)) = (s.settings.notifications, &outcome) {
             notify_about(&app, &outcome.events);
         }
@@ -331,6 +423,79 @@ fn notify_about(app: &AppHandle, events: &[ChangeEvent]) {
     notify::show(events, move |url| {
         let _ = opener.opener().open_url(url, None::<&str>);
     });
+}
+
+// Finding pull requests
+
+/// Looks for the user's own pull requests and the ones that wait for their review, on every connected server.
+fn find(app: &AppHandle) {
+    let shared = shared(app);
+    {
+        let mut ui = ui(&shared);
+        if ui.finding {
+            ui.find_again = true;
+            return;
+        }
+        ui.finding = true;
+    }
+    let s = state(app);
+    let p = prefs(&shared);
+    let hosts: Vec<String> =
+        if p.find_mine || p.reviews { shared.credentials.hosts().into_iter().filter(|h| shared.credentials.get(h).is_some()).collect() } else { vec![] };
+    let services: BTreeMap<String, Service> = hosts.iter().map(|h| (h.clone(), service_of(app, h, &s))).collect();
+    let searches: Vec<(String, Search)> = {
+        let d = discovery(&shared);
+        hosts.iter().map(|h| (h.clone(), d.search(&s, h, p.find_mine, p.reviews))).collect()
+    };
+    ui(&shared).next_find = now() + Discovery::interval(&searches.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut results: BTreeMap<String, Result<Findings, ServiceError>> = BTreeMap::new();
+        for (host, search) in &searches {
+            // Status checks and this share each server's request limit.
+            let paused = shared.refresher.paused_until.lock().unwrap().get(host).copied().filter(|u| *u > now());
+            let result = match paused {
+                Some(until) => Err(ServiceError::RateLimited(until - now())),
+                None => shared.refresher.client.discover(services[host], host, search),
+            };
+            if let Err(ServiceError::RateLimited(wait)) = &result {
+                let until = now() + wait;
+                let mut ui = ui(&shared);
+                ui.next_find = ui.next_find.max(until);
+                let mut paused = shared.refresher.paused_until.lock().unwrap();
+                let known = paused.get(host).copied().unwrap_or(0.0);
+                paused.insert(host.clone(), known.max(until));
+            }
+            results.insert(host.clone(), result);
+        }
+        let tracked: BTreeSet<String> = state(&app).prs.into_iter().map(|p| p.key).collect();
+        let asked = discovery(&shared).take(&results, &services, &tracked, p.reviews);
+        if !asked.is_empty() && p.review_notify {
+            notify_about(&app, &Discovery::events(&asked));
+        }
+        if p.find_mine && p.add_found {
+            let keys: Vec<String> = discovery(&shared).new_ones().into_iter().map(|f| f.key).collect();
+            add_found(&app, &keys, None);
+        }
+        let again = {
+            let mut ui = ui(&shared);
+            ui.finding = false;
+            std::mem::take(&mut ui.find_again)
+        };
+        list_changed(&app);
+        if again {
+            find(&app);
+        }
+    });
+}
+
+fn add_found(app: &AppHandle, keys: &[String], group_id: Option<&str>) -> usize {
+    let links: Vec<PrLink> =
+        discovery(&shared(app)).new_ones().into_iter().filter(|f| keys.contains(&f.key)).flat_map(|f| PrLink::find(&f.url)).collect();
+    if links.is_empty() {
+        return 0;
+    }
+    edit(app, |s| s.add(&links, group_id, None).added.len()).unwrap_or(0)
 }
 
 /// Which service a server runs, for its token.
@@ -384,13 +549,18 @@ fn push(app: &AppHandle) {
         })
         .collect();
     let refreshing = ui(&shared).refreshing;
+    let p = prefs(&shared);
+    let (found, reviews, repos, problems) = {
+        let d = discovery(&shared);
+        (if p.find_mine { d.new_ones() } else { vec![] }, d.reviews(), d.saved.repos.clone(), d.problems.clone())
+    };
     let model = json!({
         "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": refreshing,
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": [], "busyAgents": [], "restartAgents": [], "update": null, "checkForUpdates": false,
-        "found": [], "reviews": [], "find": {"mine": false, "add": false, "reviews": false, "notify": false, "count": false},
-        "repos": [], "findProblems": [], "scopeNote": false,
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "count": p.review_count},
+        "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off,
     });
     run_js(app, &format!("app.update({model})"));
 }
@@ -402,7 +572,12 @@ fn plural(n: usize, word: &str) -> String {
 fn removed(app: &AppHandle, gone: Option<Removed>) {
     let Some(gone) = gone.filter(|g| !g.is_empty()) else { return };
     let text = format!("Removed {}", plural(gone.prs.len(), "pull request"));
-    ui(&shared(app)).undo = gone;
+    {
+        let shared = shared(app);
+        let mut ui = ui(&shared);
+        ui.undo = gone;
+        ui.undo_found = None; // Undo is for what was done last
+    }
     toast(app, &text, true);
 }
 
@@ -507,6 +682,15 @@ fn message(app: AppHandle, body: Value) {
             });
             removed(&app, gone);
         }
+        "undo" if ui(&shared(&app)).undo_found.is_some() => {
+            let shared = shared(&app);
+            match ui(&shared).undo_found.take() {
+                Some(UndoFound::Ignored(keys)) => discovery(&shared).offer_again(&keys),
+                Some(UndoFound::Hidden(keys)) => discovery(&shared).unhide(&keys),
+                None => {}
+            }
+            list_changed(&app);
+        }
         "undo" => {
             let back = std::mem::take(&mut ui(&shared(&app)).undo);
             edit(&app, |s| s.restore(back));
@@ -540,7 +724,12 @@ fn message(app: AppHandle, body: Value) {
             let keep = body.get("keep").and_then(Value::as_bool).unwrap_or(true);
             if let Some(gone) = edit(&app, |s| s.remove_group(&id, keep)).filter(|g| !g.is_empty()) {
                 let name = gone.groups.first().map(|g| g.name.clone()).unwrap_or_else(|| "group".into());
-                ui(&shared(&app)).undo = gone;
+                {
+                    let shared = shared(&app);
+                    let mut ui = ui(&shared);
+                    ui.undo = gone;
+                    ui.undo_found = None;
+                }
                 toast(&app, &format!("Removed {name}"), true);
             }
         }
@@ -556,7 +745,81 @@ fn message(app: AppHandle, body: Value) {
             edit(&app, |s| s.settings.interval_seconds = seconds);
             ui(&shared(&app)).next_refresh = now() + Refresher::interval(&state(&app));
         }
-        "refresh" => refresh(&app, false),
+        "refresh" => {
+            refresh(&app, false);
+            find(&app);
+        }
+        "addFound" => {
+            let count = add_found(&app, &keys, group_id.as_deref());
+            if count > 0 {
+                toast(&app, &format!("Added {}", plural(count, "pull request")), false);
+            }
+        }
+        "ignoreFound" => {
+            let shared = shared(&app);
+            discovery(&shared).ignore(&keys);
+            ui(&shared).undo_found = Some(UndoFound::Ignored(keys.clone()));
+            toast(&app, &format!("Ignored {}", plural(keys.len(), "pull request")), true);
+            push(&app);
+        }
+        "hideReview" => {
+            let shared = shared(&app);
+            discovery(&shared).hide(&keys);
+            ui(&shared).undo_found = Some(UndoFound::Hidden(keys.clone()));
+            toast(&app, "Hidden until it no longer needs your review", true);
+            list_changed(&app);
+        }
+        "openFound" => {
+            let key = text("key");
+            let url = {
+                let shared = shared(&app);
+                let d = discovery(&shared);
+                d.saved.mine.iter().chain(d.saved.reviews.iter()).find(|f| f.key == key).map(|f| f.url.clone())
+            };
+            if let Some(url) = url {
+                hide(&app);
+                open_link(&app, &url);
+            }
+        }
+        "setFind" => {
+            let name = text("name");
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                match name.as_str() {
+                    "findMine" => p.find_mine = on,
+                    "addFound" => p.add_found = on,
+                    "reviews" => p.reviews = on,
+                    "reviewNotify" => p.review_notify = on,
+                    "reviewCount" => p.review_count = on,
+                    _ => return,
+                }
+                p.save(&shared.store);
+            }
+            list_changed(&app);
+            if name != "reviewNotify" && name != "reviewCount" {
+                find(&app);
+            }
+        }
+        "addRepo" => {
+            let Some(repo) = Discovery::repo_in(&text("text")) else { return toast(&app, "That isn't a Bitbucket repository link.", false) };
+            discovery(&shared(&app)).add_repo(&repo);
+            push(&app);
+            find(&app);
+        }
+        "removeRepo" => {
+            discovery(&shared(&app)).remove_repo(&id);
+            push(&app);
+            find(&app);
+        }
+        "hideScopeNote" => {
+            let shared = shared(&app);
+            let mut p = shared.prefs.lock().unwrap();
+            p.scope_note_off = true;
+            p.save(&shared.store);
+            drop(p);
+            push(&app);
+        }
         "merge" => {
             let head = body.get("head").and_then(Value::as_str).map(str::to_string);
             merge(&app, text("key"), head, text("target"));
@@ -565,6 +828,7 @@ fn message(app: AppHandle, body: Value) {
         "removeCredential" => {
             shared(&app).credentials.remove(&text("host"));
             push(&app);
+            find(&app);
         }
         "testNotification" => notify_about(&app, &[ChangeEvent {
             key: "pr2bar".into(),
@@ -658,6 +922,7 @@ fn save_credential(app: &AppHandle, host: String, email: String, token: String) 
         if problem.is_none() {
             edit(&app, |s| s.prs.iter_mut().filter(|p| p.host == host).for_each(|p| p.error = None));
             refresh(&app, false);
+            find(&app);
         }
     });
 }
