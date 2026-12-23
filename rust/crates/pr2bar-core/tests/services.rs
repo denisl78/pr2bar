@@ -1198,3 +1198,24 @@ fn updating() {
     assert_eq!(update(key, "aaa"), None);
     assert_eq!(w.pr(key).snapshot.unwrap().head.as_deref(), Some("bbb"));
 }
+
+#[test]
+fn merged_ones_that_can_go() {
+    let mut s = AppState::default();
+    let group = s.group_id_named("Search");
+    s.add(&PrLink::find("https://github.com/a/b/pull/1 https://github.com/a/b/pull/2"), None, None);
+    s.add(&PrLink::find("https://github.com/a/b/pull/3 https://github.com/a/b/pull/4"), group.as_deref(), None);
+    let set = |s: &mut AppState, i: usize, state: &str| {
+        let answer = hub("CLEAN").pr(json!({"state": state})).json();
+        s.prs[i].snapshot = Some(pr2bar_core::status::github(&answer["data"]["repository"], &[], false));
+    };
+    let done = |s: &AppState| s.done().iter().map(|k| k.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(done(&s).is_empty(), "never checked");
+    set(&mut s, 0, "MERGED");
+    set(&mut s, 1, "CLOSED");
+    set(&mut s, 2, "MERGED");
+    set(&mut s, 3, "OPEN");
+    assert_eq!(done(&s), ["1"], "not closed ones, nor part of a group");
+    set(&mut s, 3, "MERGED");
+    assert_eq!(done(&s), ["1", "3", "4"], "the whole group is merged");
+}
