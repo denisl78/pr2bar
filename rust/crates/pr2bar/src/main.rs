@@ -7,6 +7,8 @@ mod credentials;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod notify;
+#[cfg(target_os = "linux")]
+mod xtray;
 
 use pr2bar_core::{AgentSession, Store, mcp::McpServer};
 use std::process::ExitCode;

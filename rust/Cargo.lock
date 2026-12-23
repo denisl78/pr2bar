@@ -3113,6 +3113,7 @@ version = "1.8.1"
 dependencies = [
  "gdk",
  "gio",
+ "gtk",
  "keyring",
  "notify-rust",
  "pr2bar-core",
