@@ -6,7 +6,19 @@ same locks, so both can run at once while the port is under way.
 | Crate | What |
 | --- | --- |
 | `pr2bar-core` | The list on disk, pull request links, coding agent sessions, the MCP server. Bitbucket and GitHub clients to come. |
-| `pr2bar` | The program. `pr2bar --mcp` is the MCP server. The tray app (Tauri) comes later. |
+| `pr2bar` | The program: the tray app (Tauri), and with `--mcp` the MCP server. Its page is `Resources/popover.html`, shared with the macOS app. |
+
+## Install on Linux
+
+Needs Rust 1.89 or later (https://rustup.rs) and, on Ubuntu or Debian:
+
+    sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev pkg-config
+
+Then `bash install-linux.sh`. It puts `pr2bar` in `~/.local/bin`, adds it to the applications menu, and opens it.
+`bash install-linux.sh --remove` takes it out again and keeps your list.
+
+The icon shows in the panel's notification area (MATE, Xfce, KDE; on GNOME with the AppIndicator extension).
+On Linux a click on it opens a menu: choose Open pr2bar for the list. Open at login is in Settings.
 
 ## Build and test
 
@@ -25,4 +37,4 @@ Statuses are filled in by the app, so until the clients are ported they stay "no
 - Bitbucket and GitHub clients, status mapping, refresh, discovery (`client.rs` lists the Swift files)
 - Agent setup, with each agent's config path per system (Claude desktop: `~/.config/Claude` on Linux)
 - Opening sessions in Orca (`orca-ide` on Linux) and T3 Code
-- The tray app, tokens in the system keychain, notifications, launch at login, updates
+- In the app: tokens in the system keyring, notifications, merging, updates

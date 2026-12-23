@@ -1,5 +1,7 @@
-//! `pr2bar --mcp` is the MCP server. Without arguments it will be the tray app; until that is ported,
-//! use the macOS app, which shares the same list.
+//! `pr2bar --mcp` is the MCP server; without arguments it is the tray app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
 
 use pr2bar_core::{AgentSession, Store, mcp::McpServer};
 use std::process::ExitCode;
@@ -13,6 +15,7 @@ fn main() -> ExitCode {
         }
     };
     if std::env::args().any(|a| a == "--mcp") {
+        // Before anything of the app starts: agents start this often and need it fast.
         return match McpServer::new(store, AgentSession::current()).run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -21,7 +24,5 @@ fn main() -> ExitCode {
             }
         };
     }
-    eprintln!("The pr2bar tray app isn't ported yet. Run `pr2bar --mcp` for the MCP server.");
-    eprintln!("The list is in {}", store.directory.display());
-    ExitCode::FAILURE
+    app::run(store)
 }
