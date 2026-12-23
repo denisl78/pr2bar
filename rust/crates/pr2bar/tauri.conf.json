@@ -14,7 +14,7 @@
     "category": "DeveloperTool",
     "shortDescription": "Follow your Bitbucket and GitHub pull requests from the panel",
     "longDescription": "pr2bar follows your Bitbucket and GitHub pull requests from the panel: what's ready to merge, what's blocked and why. Coding agents can update the list through its MCP server, pr2bar --mcp.",
-    "homepage": "https://github.com/idanso/pr2bar",
+    "homepage": "https://github.com/denisl78/pr2bar",
     "linux": {
       "deb": {
         "section": "devel",

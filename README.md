@@ -2,8 +2,6 @@
 
 Follow your Bitbucket and GitHub pull requests from the panel: what's ready to merge, what's blocked, and why.
 
-![pr2bar in light and dark mode](docs/screenshot.png)
-
 - **Find** the pull requests you open, and see the ones that wait for your review
 - **Group** related pull requests by piece of work, even across repos and services
 - **See why** a pull request can't be merged: approvals, builds and checks, open tasks, conflicts
