@@ -16,15 +16,54 @@ Follow your Bitbucket and GitHub pull requests, and GitLab merge requests, from 
 
 ## Install
 
-pr2bar runs on Linux: Ubuntu 22.04, Debian 12 and Fedora 40, or later. It is written in Rust to also run on macOS and
-Windows, but those aren't built or tested yet.
+### Linux
 
-[Install on Linux](rust/README.md#1-install-on-linux) explains installing from a package and from source. In short, from
-a clone:
+Ubuntu 22.04, Debian 12 and Fedora 40, or later. [Install on Linux](rust/README.md#1-install-on-linux) explains
+installing from a package and from source. In short, from a clone:
 
     bash rust/install-linux.sh
 
 `bash rust/install-linux.sh --remove` deletes the app but keeps your list and tokens.
+
+### macOS
+
+> **Not tried on a Mac yet.** The code passes the compiler's checks for Apple silicon and Intel, but nobody has built or run
+> this version there. There is no download, so you build it yourself. The last version made for the Mac is the Swift app,
+> 1.8.1.
+
+Needs macOS 13 or later.
+
+1. Install Apple's command line tools, [Rust](https://rustup.rs) 1.92 or later, and the Tauri CLI:
+
+       xcode-select --install
+       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+       . "$HOME/.cargo/env"
+       cargo install tauri-cli --version "^2" --locked
+
+2. If you have the Swift app, turn off Open at login in its Settings, quit it, and delete `pr2bar.app` from
+   `~/Applications` or `/Applications`. The new app keeps its list, but you have to add your tokens again.
+
+3. Build it from a clone, and put it in Applications:
+
+       cd rust/crates/pr2bar
+       cargo build --release --locked
+       cargo tauri build --bundles app
+       rm -rf /Applications/pr2bar.app
+       cp -R ../../target/release/bundle/macos/pr2bar.app /Applications/
+       open /Applications/pr2bar.app
+
+   The first build command also makes the app's page, which the second one needs.
+
+The icon is in the menu bar: a left click opens the list, a right click shows the menu. Clicking a notification doesn't
+open the pull request on macOS yet. To update, pull the changes and do step 3 again. macOS may then ask once for Keychain
+access: choose Always Allow.
+
+To remove it, turn off Open at login in Settings, quit pr2bar and delete `/Applications/pr2bar.app`. Your list and tokens
+stay.
+
+### Windows
+
+Not built or tested yet.
 
 ## Connect Bitbucket
 
@@ -123,7 +162,8 @@ Windsurf and the Claude desktop app. Everything else in those files stays as it 
 
 In Settings, copy the Claude Code command or the JSON config for other tools. It has the right path for your computer, such as:
 
-    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp
+    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp                                  # Linux
+    claude mcp add --scope user pr2bar -- /Applications/pr2bar.app/Contents/MacOS/pr2bar --mcp  # macOS
 
 Tools: `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
 The server only edits the list. It can't read your tokens or change anything on Bitbucket, GitHub or GitLab.
@@ -143,8 +183,9 @@ add, group and remove pull requests by itself as it works.
 ## How it works
 
 - The app only reads from Bitbucket, GitHub and GitLab, except when you confirm a merge. The MCP server can't merge.
-- Tokens are in the system keyring (GNOME Keyring or KWallet). The list is in `~/.local/share/pr2bar/prs.json`, and what
-  pr2bar found is next to it in `found.json`.
+- Tokens are in the system keyring (GNOME Keyring or KWallet, the Keychain on macOS). The list is in
+  `~/.local/share/pr2bar/prs.json`, or `~/Library/Application Support/pr2bar/prs.json` on macOS, and what pr2bar found is
+  next to it in `found.json`.
 - Cloud merge checks come from Bitbucket's mergeability endpoint; Data Center ones from the `/merge` endpoint.
 - GitHub's status comes from its GraphQL API, in one request per check for most pull requests.
 - GitLab's status comes from its `detailed_merge_status`, with the approvals and reviewers in two more requests.
