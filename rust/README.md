@@ -28,12 +28,12 @@ It installs `/usr/bin/pr2bar`, with a menu entry. Open pr2bar from the menu.
 
 ### From source
 
-You need Rust 1.89 or later, and some libraries:
+You need Rust 1.92 or later, and some libraries:
 
     # Ubuntu, Debian: Ubuntu's own cargo is too old, so get Rust from https://rustup.rs
     sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev pkg-config
     # Fedora: its own Rust is recent enough on Fedora 45 (1.100). On older ones, check that `cargo --version` says
-    # 1.89 or later, or get Rust from https://rustup.rs
+    # 1.92 or later, or get Rust from https://rustup.rs
     sudo dnf install rust cargo webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel
 
 After installing Rust with rustup, open a new terminal or run `. "$HOME/.cargo/env"`. Then, from this folder:
