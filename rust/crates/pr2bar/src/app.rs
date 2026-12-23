@@ -87,6 +87,7 @@ struct Ui {
     page_ready: bool,
     height: f64,
     shown_at: Option<Instant>,
+    hidden_at: Option<Instant>,
     undo: Removed,
     ready_item: Option<MenuItem<Wry>>,
     /// The icon without a number, as RGBA, and its width.
@@ -204,6 +205,25 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    if crate::xtray::wanted() {
+        let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+        {
+            let shared = shared(app);
+            let mut ui = ui(&shared);
+            ui.icon = icon.rgba().to_vec();
+            ui.icon_size = icon.width();
+        }
+        let (left, check, quit) = (app.clone(), app.clone(), app.clone());
+        crate::xtray::create(
+            icon.rgba(),
+            icon.width(),
+            move || toggle(&left),
+            move || refresh(&check, false),
+            move || quit.exit(0),
+        );
+        return Ok(());
+    }
     let open = MenuItem::with_id(app, "open", "Open pr2bar", true, None::<&str>)?;
     let ready = MenuItem::with_id(app, "ready", "Nothing ready to merge", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit pr2bar", true, None::<&str>)?;
@@ -243,6 +263,8 @@ fn window(app: &AppHandle) -> Option<WebviewWindow> {
 fn toggle(app: &AppHandle) {
     match window(app) {
         Some(w) if w.is_visible().unwrap_or(false) => hide(app),
+        // This same click has just closed it, by taking the focus away.
+        _ if ui(&shared(app)).hidden_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) => {}
         _ => show(app),
     }
 }
@@ -264,6 +286,9 @@ fn show(app: &AppHandle) {
 
 fn hide(app: &AppHandle) {
     if let Some(w) = window(app) {
+        if w.is_visible().unwrap_or(false) {
+            ui(&shared(app)).hidden_at = Some(Instant::now());
+        }
         let _ = w.hide();
     }
 }
@@ -341,11 +366,21 @@ fn list_changed(app: &AppHandle) {
         ui.shown_count = Some(shown);
         (changed.then(|| (badge::draw(&ui.icon, ui.icon_size, shown), ui.icon_size)), ui.ready_item.clone())
     };
+    let tooltip = if parts.is_empty() { "pr2bar".to_string() } else { summary.clone() };
+    #[cfg(target_os = "linux")]
+    {
+        let (picture, tooltip, summary) = (picture.clone(), tooltip.clone(), summary.clone());
+        let _ = app.run_on_main_thread(move || {
+            if crate::xtray::exists() {
+                crate::xtray::update(picture.as_ref().map(|(rgba, size)| (rgba.as_slice(), *size)), &tooltip, &summary);
+            }
+        });
+    }
     if let Some(tray) = app.tray_by_id("main") {
         if let Some((rgba, size)) = picture {
             let _ = tray.set_icon(Some(Image::new_owned(rgba, size, size)));
         }
-        let _ = tray.set_tooltip(Some(if parts.is_empty() { "pr2bar".to_string() } else { summary.clone() }));
+        let _ = tray.set_tooltip(Some(tooltip));
     }
     if let Some(item) = item {
         let _ = item.set_text(summary);
