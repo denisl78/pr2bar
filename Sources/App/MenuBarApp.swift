@@ -702,16 +702,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, WKS
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = log
         process.standardError = log
-        process.terminationHandler = { [weak self] _ in
-            Task { @MainActor in self?.updateEnded() }
+        process.terminationHandler = { [weak self] ended in
+            let installed = ended.terminationStatus == 0
+            Task { @MainActor in self?.updateEnded(installed: installed) }
         }
         updateProblem = nil
         do { try process.run(); updater = process } catch { updateProblem = "The update couldn't start." }
         push()
     }
-    /// Only reached when it failed: a finished update has already replaced this app.
-    private func updateEnded() {
+    /// Normally only reached when it failed, because the installer quits this app and opens the new one.
+    private func updateEnded(installed: Bool) {
         updater = nil
+        if installed {
+            updateProblem = "The new version is installed. Quit pr2bar and open it again to use it."
+            return push()
+        }
         let lines = (try? String(contentsOf: updateLog, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
         updateProblem = lines.last.map { "The update didn't finish: " + $0.trimmingCharacters(in: .whitespaces) } ?? "The update didn't finish."
         push()
