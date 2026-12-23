@@ -148,6 +148,27 @@ impl Client {
         }
     }
 
+    /// GitLab can't be told which commit was confirmed, so it is compared right before.
+    pub(crate) fn gitlab_update(&self, link: &PrLink, head: &str) -> Result<()> {
+        let mr = self.get(&self.gitlab_url(link), &link.host, None)?;
+        let id = int(&mr["project_id"]).ok_or(ServiceError::BadAnswer)?;
+        if mr["sha"].as_str() != Some(head) {
+            return Err(ServiceError::UpdateRefused("it has new commits".into()));
+        }
+        let url = format!("{}/v4/projects/{id}/merge_requests/{}/rebase", self.gitlab_root(&link.host), link.number);
+        let request = self.authorized(self.write().put(url), &self.credentials(&link.host)?);
+        let Ok(response) = request.send() else { return Err(ServiceError::UpdateUnclear) };
+        let Answer { code, json, .. } = read_answer(response);
+        let reason = json["message"].as_str().map(|m| m.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ').to_string());
+        match code {
+            200..=299 => Ok(()),
+            403 if json["error"].as_str() == Some("insufficient_scope") => Err(ServiceError::UpdateRefused("the token needs the api scope".into())),
+            429 => Err(ServiceError::UpdateRefused("too many requests, try again later".into())),
+            400..=499 => Err(ServiceError::UpdateRefused(reason.unwrap_or_else(|| format!("error {code}")))),
+            _ => Err(ServiceError::UpdateUnclear),
+        }
+    }
+
     pub(crate) fn gitlab_verify(&self, host: &str, credential: &Credential) -> Result<()> {
         let root = format!("{}/v4", self.gitlab_root(host));
         // Any personal, group or project token can read about itself. Older servers don't have this address.

@@ -1,4 +1,4 @@
-//! Access to Bitbucket, GitHub and GitLab. Everything is a read, except `merge`, which runs only after the user confirms it.
+//! Access to Bitbucket, GitHub and GitLab. Everything is a read, except `merge` and `update`, which run only after the user confirms it.
 //! What each service needs is in bitbucket.rs, github.rs and gitlab.rs.
 
 use crate::comments::Comment;
@@ -41,6 +41,8 @@ pub enum ServiceError {
     MergeNeedsScope,
     MergeRefused(String),
     MergeUnclear,
+    UpdateRefused(String),
+    UpdateUnclear,
 }
 
 impl ServiceError {
@@ -69,6 +71,8 @@ impl ServiceError {
                 }
             ),
             Self::MergeRefused(reason) => format!("{name} didn't merge it: {reason}"),
+            Self::UpdateRefused(reason) => format!("{name} didn't update it: {reason}"),
+            Self::UpdateUnclear => format!("{name} didn't confirm the update. Check the pull request before trying again"),
             Self::MergeUnclear => format!("{name} didn't confirm the merge. Check the pull request before trying again"),
         }
     }
@@ -144,6 +148,15 @@ impl Client {
             Service::Github => self.github_merge(link, head),
             Service::Gitlab => self.gitlab_merge(link, head),
             Service::Bitbucket => self.bitbucket_merge(link),
+        }
+    }
+
+    /// Brings the branch up to date with its target. Sent once and never retried.
+    pub fn update(&self, link: &PrLink, head: &str) -> Result<()> {
+        match link.service {
+            Service::Github => self.github_update(link, head),
+            Service::Gitlab => self.gitlab_update(link, head),
+            Service::Bitbucket => Err(ServiceError::UpdateRefused("Bitbucket has no way to ask for it".into())),
         }
     }
 
