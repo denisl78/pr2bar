@@ -23,11 +23,6 @@ fn main() {
     // Tauri's calls go through its own ipc: address.
     html = html.replacen("default-src 'none';", "default-src 'none'; connect-src ipc: http://ipc.localhost;", 1);
     html = html.replacen("<script>", &format!("{BRIDGE}<script>"), 1);
-    // Until the app checks statuses, a new pull request isn't "Checking".
-    // TODO: remove with the Bitbucket and GitHub clients.
-    let checking = r#"s ? s.summary : "Checking""#;
-    assert!(html.contains(checking), "popover.html changed: update build.rs");
-    html = html.replacen(checking, r#"s ? s.summary : "Not checked yet""#, 1);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         for (mac, here) in [("⌘V", "Ctrl+V"), ("your Mac's Keychain", "the system keyring"), ("this Mac", "this computer")] {
             html = html.replace(mac, here);

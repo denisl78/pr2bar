@@ -2,10 +2,16 @@
 //!
 //! The page sends actions with `webkit.messageHandlers.app.postMessage`, which build.rs maps to the
 //! `message` command; the app answers by calling `app.update(...)`, `app.toast(...)` and so on in the page.
-//! Checking statuses, notifications, merging, tokens and agent setup come with the Bitbucket and GitHub clients.
+//! Finding your own pull requests and the ones to review, agent setup and updates are still to come.
 
-use pr2bar_core::models::Removed;
-use pr2bar_core::{AppState, PrLink, Status, Store};
+use crate::credentials::Credentials;
+use crate::{badge, notify};
+use pr2bar_core::changes::ChangeEvent;
+use pr2bar_core::client::{Client, Credential};
+use pr2bar_core::models::{Removed, now};
+use pr2bar_core::refresher::{MergeOutcome, Refresher};
+use pr2bar_core::{AppState, PrLink, Service, Status, Store};
+use std::collections::BTreeSet;
 use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -20,19 +26,32 @@ use tauri_plugin_opener::OpenerExt as _;
 
 const WIDTH: f64 = 390.0;
 const INSTRUCTIONS: &str = include_str!("../../../../Resources/agent-instructions.md");
-const LATER: &str = "This comes to Linux with status checks, in the next version.";
+const LATER: &str = "This isn't on Linux yet.";
+const MAIN_HOSTS: [&str; 2] = ["bitbucket.org", "github.com"];
 
 struct Shared {
     store: Store,
+    credentials: Credentials,
+    refresher: Refresher,
     ui: Mutex<Ui>,
 }
 
+#[derive(Default)]
 struct Ui {
     page_ready: bool,
     height: f64,
-    shown_at: Instant,
+    shown_at: Option<Instant>,
     undo: Removed,
     ready_item: Option<MenuItem<Wry>>,
+    /// The icon without a number, as RGBA, and its width.
+    icon: Vec<u8>,
+    icon_size: u32,
+    shown_count: Option<usize>,
+    refreshing: bool,
+    refresh_again: bool,
+    next_refresh: f64,
+    /// The last "check now" from the MCP server that was acted on.
+    handled_request: Option<f64>,
 }
 
 fn shared(app: &AppHandle) -> Arc<Shared> {
@@ -44,15 +63,20 @@ fn ui(shared: &Shared) -> MutexGuard<'_, Ui> {
 }
 
 pub fn run(mut store: Store) -> ExitCode {
-    // Its own lock, not `.running`: that one tells the MCP server to wait for status checks,
-    // which this app doesn't do yet.
-    if !store.claim(".tray") {
+    // Also tells the MCP server that something checks what agents add.
+    if !store.claim_running() {
         eprintln!("pr2bar is already running.");
         return ExitCode::SUCCESS;
     }
+    let credentials = Credentials::load(store.directory.clone());
+    let lookup = credentials.clone();
+    let refresher = Refresher::new(Client::new(Arc::new(move |host: &str| lookup.get(host))));
+    let handled_request = store.read().ok().and_then(|s| s.refresh_requested_at);
     let shared = Arc::new(Shared {
         store,
-        ui: Mutex::new(Ui { page_ready: false, height: 200.0, shown_at: Instant::now(), undo: Removed::default(), ready_item: None }),
+        credentials,
+        refresher,
+        ui: Mutex::new(Ui { height: 200.0, handled_request, ..Ui::default() }),
     });
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -67,6 +91,7 @@ pub fn run(mut store: Store) -> ExitCode {
             #[cfg(target_os = "linux")]
             crate::desktop::follow_dark_style(handle);
             watch(handle.clone());
+            tick_every_10_seconds(handle.clone());
             list_changed(handle);
             // A first start: show where to paste links.
             if state(handle).prs.is_empty() {
@@ -104,7 +129,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let handle = app.clone();
     window.on_window_event(move |event| match event {
         // Like the macOS popover: it goes away when you click elsewhere.
-        WindowEvent::Focused(false) if ui(&shared(&handle)).shown_at.elapsed() > Duration::from_millis(400) => hide(&handle),
+        WindowEvent::Focused(false) if ui(&shared(&handle)).shown_at.is_some_and(|t| t.elapsed() > Duration::from_millis(400)) => hide(&handle),
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             hide(&handle);
@@ -119,10 +144,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let ready = MenuItem::with_id(app, "ready", "Nothing ready to merge", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit pr2bar", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &ready, &PredefinedMenuItem::separator(app)?, &quit])?;
-    ui(&shared(app)).ready_item = Some(ready);
+    let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+    {
+        let shared = shared(app);
+        let mut ui = ui(&shared);
+        ui.ready_item = Some(ready);
+        ui.icon = icon.rgba().to_vec();
+        ui.icon_size = icon.width();
+    }
     // On Linux a click always opens the menu. On macOS and Windows a left click opens the window.
     TrayIconBuilder::with_id("main")
-        .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .icon(icon)
         .tooltip("pr2bar")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -156,7 +188,7 @@ fn show(app: &AppHandle) {
     let height = {
         let shared = shared(app);
         let mut ui = ui(&shared);
-        ui.shown_at = Instant::now();
+        ui.shown_at = Some(Instant::now());
         ui.height
     };
     place(&w, height);
@@ -223,14 +255,97 @@ fn watch(app: AppHandle) {
 fn list_changed(app: &AppHandle) {
     let s = state(app);
     let ready = s.prs.iter().filter(|p| s.is_ready(p)).count();
-    if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_title(Some(if ready > 0 { format!(" {ready}") } else { String::new() }));
+    let shared = shared(app);
+    let (picture, item) = {
+        let mut ui = ui(&shared);
+        let changed = ui.shown_count != Some(ready);
+        ui.shown_count = Some(ready);
+        (changed.then(|| (badge::draw(&ui.icon, ui.icon_size, ready), ui.icon_size)), ui.ready_item.clone())
+    };
+    if let (Some((rgba, size)), Some(tray)) = (picture, app.tray_by_id("main")) {
+        let _ = tray.set_icon(Some(Image::new_owned(rgba, size, size)));
         let _ = tray.set_tooltip(Some(if ready > 0 { format!("{ready} ready to merge") } else { "pr2bar".into() }));
     }
-    if let Some(item) = &ui(&shared(app)).ready_item {
+    if let Some(item) = item {
         let _ = item.set_text(if ready > 0 { format!("{ready} ready to merge") } else { "Nothing ready to merge".into() });
     }
     push(app);
+    let asked = s.refresh_requested_at.filter(|asked| Some(*asked) > ui(&shared).handled_request);
+    if let Some(asked) = asked {
+        ui(&shared).handled_request = Some(asked);
+        refresh(app, false);
+    } else if s.prs.iter().any(|p| p.snapshot.is_none() && p.error.is_none()) {
+        refresh(app, true);
+    }
+}
+
+// Checking
+
+fn tick_every_10_seconds(app: AppHandle) {
+    std::thread::spawn(move || {
+        loop {
+            let due = now() >= ui(&shared(&app)).next_refresh;
+            if due {
+                refresh(&app, false);
+            } else if window(&app).is_some_and(|w| w.is_visible().unwrap_or(false)) {
+                push(&app); // "Checked 2 minutes ago"
+            }
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    });
+}
+
+/// `only_new` checks just the pull requests that were never checked.
+fn refresh(app: &AppHandle, only_new: bool) {
+    let shared = shared(app);
+    {
+        let mut ui = ui(&shared);
+        if ui.refreshing {
+            ui.refresh_again |= !only_new;
+            return;
+        }
+        ui.refreshing = true;
+    }
+    push(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let outcome = shared.refresher.run(&shared.store, only_new);
+        let s = state(&app);
+        let again = {
+            let mut ui = ui(&shared);
+            ui.refreshing = false;
+            if !only_new {
+                ui.next_refresh = now() + Refresher::interval(&s);
+            }
+            std::mem::take(&mut ui.refresh_again)
+        };
+        if let (true, Ok(outcome)) = (s.settings.notifications, &outcome) {
+            notify_about(&app, &outcome.events);
+        }
+        if again { refresh(&app, false) } else { list_changed(&app) }
+    });
+}
+
+fn notify_about(app: &AppHandle, events: &[ChangeEvent]) {
+    let opener = app.clone();
+    notify::show(events, move |url| {
+        let _ = opener.opener().open_url(url, None::<&str>);
+    });
+}
+
+/// Which service a server runs, for its token.
+fn service_of(app: &AppHandle, host: &str, s: &AppState) -> Service {
+    if host == "bitbucket.org" {
+        return Service::Bitbucket;
+    }
+    if host == "github.com" || host.ends_with(".ghe.com") {
+        return Service::Github;
+    }
+    match s.prs.iter().find(|p| p.host == host) {
+        Some(pr) => pr.service(),
+        None if shared(app).credentials.is_github(host) => Service::Github,
+        None => Service::Bitbucket,
+    }
 }
 
 // The page
@@ -253,9 +368,25 @@ fn toast(app: &AppHandle, text: &str, undo: bool) {
 /// Sends the list to the page, in the shape the macOS app sends it. What isn't on Linux yet is empty or off.
 fn push(app: &AppHandle) {
     let s = state(app);
+    let shared = shared(app);
+    let used: BTreeSet<String> = s.prs.iter().map(|p| p.host.clone()).collect();
+    let servers: BTreeSet<String> =
+        used.iter().cloned().chain(shared.credentials.hosts()).filter(|h| !MAIN_HOSTS.contains(&h.as_str())).collect();
+    let connections: Vec<Value> = MAIN_HOSTS
+        .iter()
+        .map(|h| h.to_string())
+        .chain(servers)
+        .map(|host| {
+            let saved = shared.credentials.get(&host);
+            let service = if service_of(app, &host, &s) == Service::Github { "github" } else { "bitbucket" };
+            json!({"host": host, "service": service, "cloud": MAIN_HOSTS.contains(&host.as_str()), "connected": saved.is_some(),
+                   "needed": used.contains(&host), "email": saved.map(|c| c.email)})
+        })
+        .collect();
+    let refreshing = ui(&shared).refreshing;
     let model = json!({
-        "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": false,
-        "connections": [], "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
+        "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": refreshing,
+        "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": [], "busyAgents": [], "restartAgents": [], "update": null, "checkForUpdates": false,
         "found": [], "reviews": [], "find": {"mine": false, "add": false, "reviews": false, "notify": false, "count": false},
@@ -423,7 +554,25 @@ fn message(app: AppHandle, body: Value) {
         "setInterval" => {
             let seconds = body.get("seconds").and_then(Value::as_u64).unwrap_or(120).max(60) as u32;
             edit(&app, |s| s.settings.interval_seconds = seconds);
+            ui(&shared(&app)).next_refresh = now() + Refresher::interval(&state(&app));
         }
+        "refresh" => refresh(&app, false),
+        "merge" => {
+            let head = body.get("head").and_then(Value::as_str).map(str::to_string);
+            merge(&app, text("key"), head, text("target"));
+        }
+        "saveCredential" => save_credential(&app, text("host"), text("email"), text("token")),
+        "removeCredential" => {
+            shared(&app).credentials.remove(&text("host"));
+            push(&app);
+        }
+        "testNotification" => notify_about(&app, &[ChangeEvent {
+            key: "pr2bar".into(),
+            url: String::new(),
+            title: "Ready to merge".into(),
+            subtitle: "example-repo #1".into(),
+            body: "This is a test. Notifications work.".into(),
+        }]),
         "setNotifications" => {
             edit(&app, |s| s.settings.notifications = on);
         }
@@ -446,17 +595,69 @@ fn message(app: AppHandle, body: Value) {
         "copyInstructions" => copy(&app, INSTRUCTIONS, "Copied. Paste it in your agent's rules or instructions."),
         "openTokenPage" => {
             let host = text("host");
-            if host == "bitbucket.org" {
-                open_link(&app, "https://id.atlassian.com/manage-profile/security/api-tokens");
-            } else {
+            if service_of(&app, &host, &state(&app)) == Service::Github {
+                // On ghe.com and Enterprise Server the page has the same address on the company's own host.
                 open_link(&app, &format!("https://{host}/settings/tokens/new?scopes=repo&description=pr2bar"));
+            } else {
+                open_link(&app, "https://id.atlassian.com/manage-profile/security/api-tokens");
             }
         }
         "openSession" => {
-            run_js(&app, &format!("app.sessionProblem({}, {})", js(text("key")), js("Opening sessions comes to Linux in a later version.")));
+            run_js(&app, &format!("app.sessionProblem({}, {})", js(text("key")), js("Opening sessions isn't on Linux yet.")));
         }
         // The settings page asks for these each time it opens.
         "checkAgents" | "guideDone" => {}
         _ => toast(&app, LATER, false),
     }
+}
+
+/// Merges after the user confirmed it, then tells the page how it went.
+fn merge(app: &AppHandle, key: String, head: Option<String>, target: String) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shared = shared(&app);
+        let outcome = shared.refresher.merge(&shared.store, &key, head.as_deref(), &target);
+        let outcome = outcome.unwrap_or_else(|_| MergeOutcome::Stopped("Couldn't save the list".into()));
+        let (mut problem, mut needs_scope) = (None, false);
+        match outcome {
+            MergeOutcome::Merged => toast(&app, &format!("Merged into {target}"), false),
+            MergeOutcome::Accepted => {
+                let service = state(&app).prs.iter().find(|p| p.key == key).map(|p| p.service().name()).unwrap_or("The server");
+                toast(&app, &format!("{service} accepted the merge"), false);
+                ui(&shared).next_refresh = now() + 10.0;
+            }
+            MergeOutcome::Stopped(reason) => problem = Some(reason),
+            MergeOutcome::NeedsScope(reason) => {
+                problem = Some(reason);
+                needs_scope = true;
+            }
+        }
+        list_changed(&app);
+        run_js(&app, &format!("app.mergeResult({}, {}, {needs_scope})", js(&key), js(problem)));
+    });
+}
+
+/// Tries the token first, and keeps it only if the server accepts it.
+fn save_credential(app: &AppHandle, host: String, email: String, token: String) {
+    if host.is_empty() || token.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shared = shared(&app);
+        let s = state(&app);
+        let service = service_of(&app, &host, &s);
+        let context_path = s.prs.iter().find(|p| p.host == host).and_then(|p| PrLink::find(&p.url).into_iter().next()).map(|l| l.context_path);
+        let credential = Credential { email, token };
+        let mut problem =
+            shared.refresher.client.verify(service, &host, context_path.as_deref().unwrap_or(""), &credential).map(|e| e.message(service));
+        if problem.is_none() {
+            problem = shared.credentials.save(&host, &credential, service == Service::Github).err();
+        }
+        run_js(&app, &format!("app.credentialResult({}, {})", js(&host), js(&problem)));
+        if problem.is_none() {
+            edit(&app, |s| s.prs.iter_mut().filter(|p| p.host == host).for_each(|p| p.error = None));
+            refresh(&app, false);
+        }
+    });
 }

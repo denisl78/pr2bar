@@ -2,8 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod badge;
+mod credentials;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod notify;
 
 use pr2bar_core::{AgentSession, Store, mcp::McpServer};
 use std::process::ExitCode;
