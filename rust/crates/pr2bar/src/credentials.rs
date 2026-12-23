@@ -2,6 +2,7 @@
 //! the Keychain on macOS, the Credential Manager on Windows. Never in the list's folder.
 //! Which servers have one is kept next to the list, since a keyring can't be listed.
 
+use pr2bar_core::Service;
 use pr2bar_core::client::Credential;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -14,8 +15,10 @@ const SERVICE: &str = "pr2bar";
 #[serde(rename_all = "camelCase")]
 struct Saved {
     hosts: BTreeSet<String>,
-    /// Which of those hosts are GitHub servers, for when no pull request in the list tells.
+    /// Which of those hosts are GitHub or GitLab servers, for when no pull request in the list tells.
     github_hosts: BTreeSet<String>,
+    #[serde(default)] // not in files from before version 1.8.2
+    gitlab_hosts: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -49,18 +52,30 @@ impl Credentials {
         self.saved.read().unwrap().hosts.iter().cloned().collect()
     }
 
-    pub fn is_github(&self, host: &str) -> bool {
-        self.saved.read().unwrap().github_hosts.contains(host)
+    /// Which service the server ran when its token was saved.
+    pub fn service(&self, host: &str) -> Service {
+        let saved = self.saved.read().unwrap();
+        if saved.github_hosts.contains(host) {
+            Service::Github
+        } else if saved.gitlab_hosts.contains(host) {
+            Service::Gitlab
+        } else {
+            Service::Bitbucket
+        }
     }
 
-    pub fn save(&self, host: &str, credential: &Credential, github: bool) -> Result<(), String> {
+    pub fn save(&self, host: &str, credential: &Credential, service: Service) -> Result<(), String> {
         let secret = serde_json::to_string(credential).map_err(|e| e.to_string())?;
         keyring::Entry::new(SERVICE, host).and_then(|e| e.set_password(&secret)).map_err(|e| format!("The keyring refused to save the token: {e}"))?;
         self.tokens.write().unwrap().insert(host.into(), credential.clone());
         let mut saved = self.saved.write().unwrap();
         saved.hosts.insert(host.into());
-        if github {
-            saved.github_hosts.insert(host.into());
+        saved.github_hosts.remove(host);
+        saved.gitlab_hosts.remove(host);
+        match service {
+            Service::Github => _ = saved.github_hosts.insert(host.into()),
+            Service::Gitlab => _ = saved.gitlab_hosts.insert(host.into()),
+            Service::Bitbucket => {}
         }
         self.write(&saved);
         Ok(())
@@ -74,6 +89,7 @@ impl Credentials {
         let mut saved = self.saved.write().unwrap();
         saved.hosts.remove(host);
         saved.github_hosts.remove(host);
+        saved.gitlab_hosts.remove(host);
         self.write(&saved);
     }
 

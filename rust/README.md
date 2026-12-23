@@ -4,7 +4,7 @@ pr2bar for Linux now, and later macOS and Windows.
 
 | Crate | What |
 | --- | --- |
-| `pr2bar-core` | The list on disk, pull request links, coding agent sessions, the MCP server, and the Bitbucket and GitHub clients. |
+| `pr2bar-core` | The list on disk, pull request links, coding agent sessions, the MCP server, and the Bitbucket, GitHub and GitLab clients. |
 | `pr2bar` | The program: the tray app (Tauri), and with `--mcp` the MCP server. Its page is `crates/pr2bar/ui/popover.html`. |
 
 ## 1. Install on Linux
@@ -60,10 +60,11 @@ open Settings (the sliders icon at the bottom right) and tick Open at login.
       gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
 - **Wayland:** the app runs through XWayland, so its window can open by the panel. Set `GDK_BACKEND` to choose otherwise.
 
-## 2. Connect Bitbucket or GitHub
+## 2. Connect Bitbucket, GitHub or GitLab
 
 Open the app, then Settings. For the tokens and their permissions, see
-[Connect Bitbucket](../README.md#connect-bitbucket) and [Connect GitHub](../README.md#connect-github).
+[Connect Bitbucket](../README.md#connect-bitbucket), [Connect GitHub](../README.md#connect-github) and
+[Connect GitLab](../README.md#connect-gitlab).
 pr2bar tries a token before it keeps it, and keeps it in the system keyring (GNOME Keyring or KWallet), never in the
 list's folder.
 
@@ -136,7 +137,7 @@ Code, or a Project's instructions in the Claude desktop app.
 
 `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`,
 `clear_merged`, `refresh_prs`. The MCP server only edits the list. It can't read your tokens, and it can't merge or
-change anything on Bitbucket or GitHub.
+change anything on Bitbucket, GitHub or GitLab.
 
 ## Build and test
 
@@ -159,7 +160,7 @@ change anything on Bitbucket or GitHub.
 - **"The pr2bar app isn't running" in an agent's answer:** the list is still saved. Open the app to check statuses.
 - **"Bitbucket asked to slow down":** Bitbucket Cloud allows only a few merge-check requests a minute per token. Pull
   requests keep their last status, and are checked again a minute later, the ones that waited longest first.
-- **Anything else with Bitbucket or GitHub:** `PR2BAR_DEBUG=1 pr2bar` writes each answer's status and rate limit
+- **Anything else with Bitbucket, GitHub or GitLab:** `PR2BAR_DEBUG=1 pr2bar` writes each answer's status and rate limit
   headers to stderr, never a token. Quit the app from its menu first.
 
 ## Still to port

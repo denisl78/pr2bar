@@ -262,9 +262,9 @@ let renaming = null, inSettings = false, naming = false;
 let tab = "mine", choosing = false, authorOpen = true;   // the two lists on the main page
 let page = "settings", openStep = null, guideOffered = false;   // the other pages: settings and the first-run guide
 
-const SERVICE = { bitbucket: "Bitbucket", github: "GitHub" };
-const serviceOf = p => /\/pull\/\d+$/.test(p.url) ? "github" : "bitbucket";
-const nameOf = p => statusOf(p) === "declined" && serviceOf(p) === "github" ? "Closed" : NAME[statusOf(p)];
+const SERVICE = { bitbucket: "Bitbucket", github: "GitHub", gitlab: "GitLab" };
+const serviceOf = p => /\/pull\/\d+$/.test(p.url) ? "github" : /\/merge_requests\/\d+$/.test(p.url) ? "gitlab" : "bitbucket";
+const nameOf = p => statusOf(p) === "declined" && serviceOf(p) !== "bitbucket" ? "Closed" : NAME[statusOf(p)];
 const labelOf = p => `${p.repo.split("/").pop()} #${p.number}`;
 const realStatus = p => p.snapshot?.status || "unknown";
 const isOver = p => ["merged", "declined"].includes(realStatus(p));
@@ -435,7 +435,7 @@ function render() {
   renderTabs(split);
   if (tab === "review") list.replaceChildren(...reviewList());
   else if (!model.prs.length && !model.groups.length) {
-    list.replaceChildren(...foundList(), h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Copy one or more pull request links and press ⌘V here. Bitbucket and GitHub are supported."));
+    list.replaceChildren(...foundList(), h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Copy one or more pull request links and press ⌘V here. Bitbucket, GitHub and GitLab are supported."));
   } else {
     list.replaceChildren(...foundList(), ...model.groups.map(g => section(g.id, g)), ...(inGroup("").length ? [section("", null)] : []));
   }
@@ -529,9 +529,8 @@ function fit() {
 }
 
 // Adding
-const hasLinks = text => /\/pull(-requests)?\/\d+/i.test(text);
-const noLinks = text => /\/merge_requests\/\d+/i.test(text)
-  ? "Only Bitbucket and GitHub are supported for now." : "No supported pull request links found.";
+const hasLinks = text => /\/(pull(-requests)?|merge_requests)\/\d+/i.test(text);
+const NO_LINKS = "No supported pull request links found.";
 function setTarget(id) { target = id; naming = false; render(); }
 function add(text) {
   if (inSettings) openStep = null;
@@ -544,7 +543,7 @@ $("paste").addEventListener("keydown", e => {
   const text = $("paste").value.trim();
   if (!text) return;
   if (naming) { naming = false; $("paste").value = ""; send("newGroup", { name: text }); render(); }
-  else if (!add(text)) app.toast(noLinks(text));
+  else if (!add(text)) app.toast(NO_LINKS);
 });
 $("target").addEventListener("change", e => {
   if (e.target.value !== "+") { setTarget(e.target.value); $("paste").focus(); return; }
@@ -555,7 +554,7 @@ document.addEventListener("paste", e => {
   if (inSettings && page !== "guide") return;
   const text = [e.clipboardData.getData("text/plain"), e.clipboardData.getData("text/html")].find(hasLinks);
   if (text) { e.preventDefault(); if (naming) { naming = false; render(); } add(text); }
-  else if (!inSettings && document.activeElement === $("paste") && !naming) { e.preventDefault(); app.toast(noLinks(e.clipboardData.getData("text/plain"))); }
+  else if (!inSettings && document.activeElement === $("paste") && !naming) { e.preventDefault(); app.toast(NO_LINKS); }
 });
 document.addEventListener("mouseup", () => setTimeout(() => {
   if (!inSettings && document.activeElement === document.body && !getSelection().toString()) $("paste").focus();
@@ -576,7 +575,7 @@ function hideSettings() {
   inSettings = false; $("settings").hidden = true; $("home").style.display = "contents"; render(); $("paste").focus(); }
 const label = c => c.cloud ? SERVICE[c.service] : c.host;
 function account(c) {
-  const github = c.service === "github", needsEmail = c.cloud && !github;
+  const github = c.service === "github", gitlab = c.service === "gitlab", needsEmail = c.cloud && c.service === "bitbucket";
   // A service nobody uses yet stays one line, so the form only shows when it's wanted.
   const form = editing[c.host] || (!c.connected && c.needed);
   const edit = () => { editing[c.host] = true; renderSettings(); document.querySelector(`[data-host="${c.host}"] input`)?.focus(); };
@@ -586,7 +585,7 @@ function account(c) {
     c.connected && !form && h("button", { class: "link", "aria-label": `Remove ${label(c)}`, onclick: () => send("removeCredential", { host: c.host }) }, "Remove"));
   if (!form) return h("div", { class: "acct" }, head);
   const email = needsEmail && h("input", { class: "in", type: "email", placeholder: "Atlassian account email", "aria-label": "Atlassian account email", value: c.draftEmail ?? c.email ?? "", oninput: e => c.draftEmail = e.target.value });
-  const token = h("input", { class: "in", type: "password", autocomplete: "off", placeholder: github ? "Personal access token" : c.cloud ? "API token" : "HTTP access token", "aria-label": `${label(c)} token` });
+  const token = h("input", { class: "in", type: "password", autocomplete: "off", placeholder: github || gitlab ? "Personal access token" : c.cloud ? "API token" : "HTTP access token", "aria-label": `${label(c)} token` });
   const save = () => {
     const mail = needsEmail ? email.value.trim() : "", secret = token.value.trim();
     if (needsEmail && !mail) return email.focus(); if (!secret) return token.focus();
@@ -598,13 +597,15 @@ function account(c) {
   const help = github
     ? [h("p", {}, "Create a classic token with the ", h("code", {}, "repo"), " scope, which is already ticked on that page. If your organization uses single sign-on, click Configure SSO next to the new token and authorize it."),
        h("p", {}, "A fine-grained token works too, but GitHub doesn't let those read all check results.")]
+    : gitlab
+    ? [h("p", {}, "Create a personal access token with the ", h("code", {}, "api"), " scope, which is already ticked on that page. To only track merge requests, without the Merge button, tick ", h("code", {}, "read_api"), " instead.")]
     : [c.cloud ? h("p", {}, "Create an API token with scopes for Bitbucket and tick ", h("code", {}, "read:pullrequest:bitbucket"), ", ", h("code", {}, "read:repository:bitbucket"), " and ", h("code", {}, "read:user:bitbucket"), ". For the Merge button, also tick ", h("code", {}, "write:pullrequest:bitbucket"), ".")
             : h("p", {}, "In Bitbucket, open your profile, then Manage account, HTTP access tokens. Read access is enough to track, and write access lets you merge.")];
   return h("div", { class: "acct", "data-host": c.host }, head, help,
     email, token, problems[c.host] && h("div", { class: "err", role: "alert" }, problems[c.host]),
     h("div", { class: "btns" }, button,
       editing[c.host] && h("button", { class: "btn", onclick: () => { delete editing[c.host]; delete problems[c.host]; renderSettings(); } }, "Cancel"),
-      (c.cloud || github) && h("button", { class: "link", onclick: () => send("openTokenPage", { host: c.host }) }, "Create a token")));
+      (c.cloud || github || gitlab) && h("button", { class: "link", onclick: () => send("openTokenPage", { host: c.host }) }, "Create a token")));
 }
 // Coding agents
 const and = list => list.length < 2 ? list.join("") : list.slice(0, -1).join(", ") + " and " + list.at(-1);
@@ -646,11 +647,11 @@ function renderGuide() {
   const next = i => h("div", { class: "links" }, h("button", { class: "link", onclick: () => { openStep = i + 1; renderSettings(); } }, done[i] ? "Next" : "Skip for now"));
   $("shead").replaceChildren(h("span", { style: "padding-left:6px" }, "Set up pr2bar"));
   $("sbody").replaceChildren(
-    step(0, "Connect Bitbucket or GitHub", `${and(model.connections.filter(c => c.connected).map(label))} connected`, () => [...model.connections.map(account),
+    step(0, "Connect Bitbucket, GitHub or GitLab", `${and(model.connections.filter(c => c.connected).map(label))} connected`, () => [...model.connections.map(account),
       !connected && h("p", { style: "margin-top:8px" }, "Using your company's own server? Go to step 3 and paste a link from it first."), next(0)].filter(Boolean)),
     step(1, "Connect your coding agents", model.agents?.length ? "Your agents are connected" : "No coding agents on this Mac", () => [h("p", {}, "They can then add the pull requests they create by themselves. Each file is backed up first."), ...agentList(), next(1)]),
     step(2, "Add your first pull request", "You're tracking pull requests", () => {
-      const field = h("input", { class: "in", placeholder: "Paste a pull request link", "aria-label": "Pull request link", onkeydown: e => { if (e.key === "Enter" && !add(field.value)) app.toast(noLinks(field.value)); } });
+      const field = h("input", { class: "in", placeholder: "Paste a pull request link", "aria-label": "Pull request link", onkeydown: e => { if (e.key === "Enter" && !add(field.value)) app.toast(NO_LINKS); } });
       const found = model.found || [];
       return [found.length > 0 && h("div", { class: "note", style: "margin:2px 0 8px" }, h("span", {}, `pr2bar found ${found.length} of yours.`), h("button", { class: "btn", onclick: () => send("addFound", { keys: found.map(f => f.key), groupID: "" }) }, found.length === 1 ? "Add it" : "Add all")),
         h("p", {}, "Copy a link, or a whole message with several, and press ⌘V."), field].filter(Boolean);
@@ -685,7 +686,7 @@ function renderSettings() {
   const st = model.settings;
   $("shead").replaceChildren(iconButton(I.back, "Back", hideSettings), "Settings");
   $("sbody").replaceChildren(
-    h("div", { class: "sec" }, h("h2", {}, "Accounts"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes on Bitbucket or GitHub unless you confirm a merge."), model.connections.map(account)),
+    h("div", { class: "sec" }, h("h2", {}, "Accounts"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes on Bitbucket, GitHub or GitLab unless you confirm a merge."), model.connections.map(account)),
     ...(model.connections.some(c => c.connected) ? findSettings() : []),
     h("div", { class: "sec" }, h("h2", {}, "Coding agents"),
       h("p", {}, "Let them add, move and remove pull requests here. Each file is backed up before it changes."),

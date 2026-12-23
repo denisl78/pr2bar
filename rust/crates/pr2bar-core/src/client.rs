@@ -1,5 +1,5 @@
-//! Access to Bitbucket and GitHub. Everything is a read, except `merge`, which runs only after the user confirms it.
-//! What each service needs is in bitbucket.rs and github.rs.
+//! Access to Bitbucket, GitHub and GitLab. Everything is a read, except `merge`, which runs only after the user confirms it.
+//! What each service needs is in bitbucket.rs, github.rs and gitlab.rs.
 
 use crate::discovery::{Findings, Search};
 use crate::link::{PrLink, Service};
@@ -54,12 +54,17 @@ impl ServiceError {
             Self::Offline => format!("Can't reach {name}"),
             Self::Server(code) => format!("{name} answered with error {code}"),
             Self::BadAnswer => format!("{name} sent an unexpected answer"),
+            Self::MissingScope if service == Service::Gitlab => "This token is missing the api or read_api scope".into(),
             Self::MissingScope => "This token is missing the repo scope".into(),
             Self::NeedsUserScope => "To find your pull requests, the token also needs read:user:bitbucket".into(),
             Self::NeedsSso => "Authorize the token for this organization in GitHub's token settings (Configure SSO)".into(),
             Self::MergeNeedsScope => format!(
                 "This token can't merge. It needs {}",
-                if service == Service::Github { "the repo scope" } else { "write:pullrequest:bitbucket" }
+                match service {
+                    Service::Github => "the repo scope",
+                    Service::Gitlab => "the api scope",
+                    Service::Bitbucket => "write:pullrequest:bitbucket",
+                }
             ),
             Self::MergeRefused(reason) => format!("{name} didn't merge it: {reason}"),
             Self::MergeUnclear => format!("{name} didn't confirm the merge. Check the pull request before trying again"),
@@ -121,6 +126,7 @@ impl Client {
     pub fn snapshot(&self, link: &PrLink) -> Result<Snapshot> {
         match link.service {
             Service::Github => self.github_snapshot(link),
+            Service::Gitlab => self.gitlab_snapshot(link),
             Service::Bitbucket if link.is_cloud() => self.cloud(link),
             Service::Bitbucket => self.server(link),
         }
@@ -130,6 +136,7 @@ impl Client {
     pub fn merge(&self, link: &PrLink, head: Option<&str>) -> Result<MergeAnswer> {
         match link.service {
             Service::Github => self.github_merge(link, head),
+            Service::Gitlab => self.gitlab_merge(link, head),
             Service::Bitbucket => self.bitbucket_merge(link),
         }
     }
@@ -138,6 +145,7 @@ impl Client {
     pub fn discover(&self, service: Service, host: &str, search: &Search) -> Result<Findings> {
         match service {
             Service::Github => self.github_discover(host, search),
+            Service::Gitlab => self.gitlab_discover(host, search),
             Service::Bitbucket if host == "bitbucket.org" => self.cloud_discover(search),
             Service::Bitbucket => self.server_discover(host, search),
         }
@@ -147,6 +155,7 @@ impl Client {
     pub fn verify(&self, service: Service, host: &str, context_path: &str, credential: &Credential) -> Option<ServiceError> {
         let result = match service {
             Service::Github => self.github_verify(host, credential),
+            Service::Gitlab => self.gitlab_verify(host, credential),
             Service::Bitbucket => self.bitbucket_verify(host, context_path, credential),
         };
         result.err()

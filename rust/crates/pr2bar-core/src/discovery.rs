@@ -299,7 +299,7 @@ impl Discovery {
     }
 }
 
-/// Bitbucket writes 2026-01-02T10:00:00.123456+00:00 and GitHub 2026-01-02T10:00:00Z. Both are in UTC.
+/// Bitbucket writes 2026-01-02T10:00:00.123456+00:00 and GitHub and GitLab 2026-01-02T10:00:00Z. All are in UTC.
 pub fn service_date(text: Option<&str>) -> Option<Timestamp> {
     let t = text?.get(..19)?;
     let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();

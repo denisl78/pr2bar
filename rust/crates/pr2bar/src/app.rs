@@ -30,7 +30,7 @@ use tauri_plugin_opener::OpenerExt as _;
 const WIDTH: f64 = 390.0;
 const INSTRUCTIONS: &str = include_str!("../agent-instructions.md");
 const LATER: &str = "This isn't on Linux yet.";
-const MAIN_HOSTS: [&str; 2] = ["bitbucket.org", "github.com"];
+const MAIN_HOSTS: [&str; 3] = ["bitbucket.org", "github.com", "gitlab.com"];
 
 struct Shared {
     store: Store,
@@ -571,10 +571,12 @@ fn service_of(app: &AppHandle, host: &str, s: &AppState) -> Service {
     if host == "github.com" || host.ends_with(".ghe.com") {
         return Service::Github;
     }
+    if host == "gitlab.com" {
+        return Service::Gitlab;
+    }
     match s.prs.iter().find(|p| p.host == host) {
         Some(pr) => pr.service(),
-        None if shared(app).credentials.is_github(host) => Service::Github,
-        None => Service::Bitbucket,
+        None => shared(app).credentials.service(host),
     }
 }
 
@@ -608,7 +610,11 @@ fn push(app: &AppHandle) {
         .chain(servers)
         .map(|host| {
             let saved = shared.credentials.get(&host);
-            let service = if service_of(app, &host, &s) == Service::Github { "github" } else { "bitbucket" };
+            let service = match service_of(app, &host, &s) {
+                Service::Github => "github",
+                Service::Gitlab => "gitlab",
+                Service::Bitbucket => "bitbucket",
+            };
             json!({"host": host, "service": service, "cloud": MAIN_HOSTS.contains(&host.as_str()), "connected": saved.is_some(),
                    "needed": used.contains(&host), "email": saved.map(|c| c.email)})
         })
@@ -927,12 +933,13 @@ fn message(app: AppHandle, body: Value) {
         "copyInstructions" => copy(&app, INSTRUCTIONS, "Copied. Paste it in your agent's rules or instructions."),
         "openTokenPage" => {
             let host = text("host");
-            if service_of(&app, &host, &state(&app)) == Service::Github {
-                // On ghe.com and Enterprise Server the page has the same address on the company's own host.
-                open_link(&app, &format!("https://{host}/settings/tokens/new?scopes=repo&description=pr2bar"));
-            } else {
-                open_link(&app, "https://id.atlassian.com/manage-profile/security/api-tokens");
-            }
+            // On a company's own GitHub or GitLab the page has the same address.
+            let page = match service_of(&app, &host, &state(&app)) {
+                Service::Github => format!("https://{host}/settings/tokens/new?scopes=repo&description=pr2bar"),
+                Service::Gitlab => format!("https://{host}/-/user_settings/personal_access_tokens?name=pr2bar&scopes=api"),
+                Service::Bitbucket => "https://id.atlassian.com/manage-profile/security/api-tokens".into(),
+            };
+            open_link(&app, &page);
         }
         "openSession" => {
             run_js(&app, &format!("app.sessionProblem({}, {})", js(text("key")), js("Opening sessions isn't on Linux yet.")));
@@ -990,7 +997,7 @@ fn save_credential(app: &AppHandle, host: String, email: String, token: String) 
         let mut problem =
             shared.refresher.client.verify(service, &host, context_path.as_deref().unwrap_or(""), &credential).map(|e| e.message(service));
         if problem.is_none() {
-            problem = shared.credentials.save(&host, &credential, service == Service::Github).err();
+            problem = shared.credentials.save(&host, &credential, service).err();
         }
         run_js(&app, &format!("app.credentialResult({}, {})", js(&host), js(&problem)));
         if problem.is_none() {

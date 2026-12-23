@@ -1,6 +1,6 @@
 # pr2bar
 
-Follow your Bitbucket and GitHub pull requests from the panel: what's ready to merge, what's blocked, and why.
+Follow your Bitbucket and GitHub pull requests, and GitLab merge requests, from the panel: what's ready to merge, what's blocked, and why.
 
 - **Find** the pull requests you open, and see the ones that wait for your review
 - **Group** related pull requests by piece of work, even across repos and services
@@ -11,7 +11,8 @@ Follow your Bitbucket and GitHub pull requests from the panel: what's ready to m
 - **Continue** the Claude Code session that created a pull request
 - **Let your AI assistant update the list** through the built-in MCP server
 
-> **Supported services:** Bitbucket (Cloud and Data Center) and GitHub (github.com and Enterprise).
+> **Supported services:** Bitbucket (Cloud and Data Center), GitHub (github.com and Enterprise) and GitLab
+> (gitlab.com and self-managed).
 
 ## Install
 
@@ -60,6 +61,15 @@ pr2bar uses the token only to read pull requests, and to merge when you confirm.
   blocked, but not always by which check. Some organizations have to approve these tokens first.
 - **GitHub Enterprise:** paste any pull request link from your server first. Settings then shows a field for that server.
 
+## Connect GitLab
+
+In Settings, click **Connect** next to GitLab, then **Create a token**. GitLab's page opens with the `api` scope ticked,
+which the Merge button needs. To only follow merge requests, tick `read_api` instead. Give the token an expiry date.
+
+- **Self-managed GitLab:** paste any merge request link from your server first. Settings then shows a field for that server.
+  A GitLab under a path, such as `company.com/gitlab`, isn't supported.
+- **Merge trains:** pr2bar doesn't merge in a project that uses them. Add the merge request to the train on GitLab.
+
 ## Use
 
 - Copy one or more links (or a whole message containing them), open the app, press Ctrl+V.
@@ -67,7 +77,8 @@ pr2bar uses the token only to read pull requests, and to merge when you confirm.
 - Click a pull request to open it. The arrow on the right shows its merge checks.
 - Hover over a ready pull request and click Merge, then confirm. The app checks it again first and stops if
   the pull request changed. Bitbucket uses the repository's default merge strategy. GitHub uses the method you used last
-  there, or the repository's default, and the confirmation says which. Branches with a merge queue use the queue.
+  there, or the repository's default, and the confirmation says which. GitLab uses the project's merge method, and
+  squashes if the merge request says so. Branches with a merge queue use the queue.
 - The number on the panel icon is how many are ready to merge.
 
 | Icon | Meaning |
@@ -80,7 +91,7 @@ pr2bar uses the token only to read pull requests, and to merge when you confirm.
 | Green tick | Merged |
 | Dashed ring | Draft |
 | Grey cross | Declined or closed |
-| Grey question mark | Bitbucket or GitHub couldn't say |
+| Grey question mark | Bitbucket, GitHub or GitLab couldn't say |
 
 ### Your pull requests, and the ones to review
 
@@ -88,6 +99,7 @@ pr2bar uses the token only to read pull requests, and to merge when you confirm.
 - **To review** lists open pull requests that ask for your review, the longest waiting first. After you ask for changes, one
   moves to "Waiting for the author", and it comes back when your review is asked for again.
 - **On GitHub** this covers everything your token can see, including requests to your teams.
+- **On GitLab** this covers every project your token can see. Ones you approved or reviewed disappear until you are asked again.
 - **On Bitbucket Cloud** your own are found in the workspaces of the repositories in your list. Reviews can only be asked
   for one repository at a time: pr2bar checks the ones in your list, and any you add in Settings.
 
@@ -98,7 +110,7 @@ often.
 
 Open the details of a pull request with the arrow on the right and pick another one under **Merge after**. Until that one is
 merged, the first shows as waiting, has no Merge button and isn't counted as ready. You get a notification when it's its
-turn. Bitbucket and GitHub don't know about this order, so it doesn't stop anyone from merging on their websites.
+turn. Bitbucket, GitHub and GitLab don't know about this order, so it doesn't stop anyone from merging on their websites.
 
 ## Coding agents
 
@@ -114,7 +126,7 @@ In Settings, copy the Claude Code command or the JSON config for other tools. It
     claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp
 
 Tools: `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
-The server only edits the list. It can't read your tokens or change anything on Bitbucket or GitHub.
+The server only edits the list. It can't read your tokens or change anything on Bitbucket, GitHub or GitLab.
 
 ### Get back to the session behind a pull request
 
@@ -130,23 +142,25 @@ add, group and remove pull requests by itself as it works.
 
 ## How it works
 
-- The app only reads from Bitbucket and GitHub, except when you confirm a merge. The MCP server can't merge.
+- The app only reads from Bitbucket, GitHub and GitLab, except when you confirm a merge. The MCP server can't merge.
 - Tokens are in the system keyring (GNOME Keyring or KWallet). The list is in `~/.local/share/pr2bar/prs.json`, and what
   pr2bar found is next to it in `found.json`.
 - Cloud merge checks come from Bitbucket's mergeability endpoint; Data Center ones from the `/merge` endpoint.
 - GitHub's status comes from its GraphQL API, in one request per check for most pull requests.
-- Merged and declined pull requests are no longer polled. Closed ones on GitHub are, because they can be reopened.
+- GitLab's status comes from its `detailed_merge_status`, with the approvals and reviewers in two more requests.
+- Merged and declined pull requests are no longer polled. Closed ones on GitHub and GitLab are, because they can be reopened.
 - With more than about 6 open pull requests on Bitbucket, or 30 on GitHub, checks slow down a little to stay well inside
   the hourly request limits. If one service's limit is reached, the other carries on.
 
 `rust/crates/pr2bar-core` is the logic and MCP server, `rust/crates/pr2bar` the tray app, and
-`rust/crates/pr2bar/ui/popover.html` the interface. In `rust`, `cargo test` runs the tests against a pretend Bitbucket and
-GitHub. More in [rust/README.md](rust/README.md).
+`rust/crates/pr2bar/ui/popover.html` the interface. In `rust`, `cargo test` runs the tests against a pretend Bitbucket,
+GitHub and GitLab. More in [rust/README.md](rust/README.md).
 
 ## Not affiliated
 
-This is an independent project. It is not affiliated with or endorsed by Atlassian or
-GitHub. Bitbucket is a trademark of Atlassian. GitHub is a trademark of GitHub, Inc.
+This is an independent project. It is not affiliated with or endorsed by Atlassian,
+GitHub or GitLab. Bitbucket is a trademark of Atlassian. GitHub is a trademark of GitHub, Inc. GitLab is a trademark of
+GitLab Inc.
 
 ## License
 
