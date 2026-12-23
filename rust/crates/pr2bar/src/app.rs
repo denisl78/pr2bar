@@ -63,7 +63,7 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: false, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, scope_note_off: false }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, scope_note_off: false }
     }
 }
 
