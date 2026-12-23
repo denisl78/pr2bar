@@ -1,10 +1,9 @@
 New in this version:
 
-- **Comments:** a notification when someone comments on a pull request in your list, and a count of the unread ones. On
-  Bitbucket Cloud your token needs `read:user:bitbucket` for this.
-- **Update:** when a pull request is behind its target branch and has to be up to date, bring it up to date from the list, on
-  GitHub and GitLab.
-- The instructions for coding agents have the right path for the `.deb` and `.rpm`.
+- **How far back:** in Settings, leave out pull requests older than a number of days when pr2bar finds your own and the ones
+  to review. By default it finds every open one.
+- **Your own pull requests are now added to the list by themselves.** To choose each time, set "When it finds one" to "Ask me
+  first" in Settings. If you changed a finding or notification setting before, yours stays as it was.
 
 **Linux:** download the `.deb` (Ubuntu 24.04 and later, Debian 13 and later) or the `.rpm` (Fedora 40 and later), then
 install it with `sudo apt install ./pr2bar_*_amd64.deb` or `sudo dnf install ./pr2bar-*.x86_64.rpm`, and open pr2bar
