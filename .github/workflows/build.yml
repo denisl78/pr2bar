@@ -11,7 +11,37 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # Not `paths:` above: without a run, the check that master requires would never come, and block the pull request.
+    # A skipped job counts as passed.
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.look.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Look for changes besides documentation
+        id: look
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          code=true
+          # Tags and runs started by hand always build, and so does anything that can't be compared.
+          if [[ $EVENT == pull_request || $GITHUB_REF == refs/heads/* && $EVENT == push ]] &&
+            files=$(git diff --name-only --no-renames "$BEFORE" HEAD); then
+            echo "$files"
+            # docs/claude-code-instructions.md isn't here: a test compares it with the app.
+            grep -qvxE 'README\.md|LICENSE|rust/README\.md|docs/release-notes\.md' <<< "$files" || code=false
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   linux:
+    needs: changes
+    # Also when the job above failed: rather one build too many.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:43
     # Read only: the build runs code from hundreds of crates.
