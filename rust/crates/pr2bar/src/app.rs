@@ -226,20 +226,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
     if crate::xtray::wanted() {
         let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
-        let (left, check, quit) = (app.clone(), app.clone(), app.clone());
+        let (left, check, settings, quit) = (app.clone(), app.clone(), app.clone(), app.clone());
         crate::xtray::create(
             icon.rgba(),
             icon.width(),
             move || toggle(&left),
             move || refresh(&check, false),
+            move || show_settings(&settings),
             move || quit.exit(0),
         );
         return Ok(());
     }
     let open = MenuItem::with_id(app, "open", "Open pr2bar", true, None::<&str>)?;
     let ready = MenuItem::with_id(app, "ready", "Nothing ready to merge", false, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit pr2bar", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &ready, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &ready, &settings, &PredefinedMenuItem::separator(app)?, &quit])?;
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     {
         let shared = shared(app);
@@ -256,6 +258,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => toggle(app),
+            "settings" => show_settings(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -294,6 +297,12 @@ pub(crate) fn show(app: &AppHandle) {
     let _ = w.set_focus();
     push(app);
     run_js(app, "app.opened()");
+}
+
+/// Opens the window on its Settings page.
+pub(crate) fn show_settings(app: &AppHandle) {
+    show(app);
+    run_js(app, "showSettings()");
 }
 
 fn hide(app: &AppHandle) {
