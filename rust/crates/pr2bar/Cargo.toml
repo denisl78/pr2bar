@@ -1,0 +1,10 @@
+[package]
+name = "pr2bar"
+description = "pr2bar: `pr2bar --mcp` is the MCP server. The tray app comes later."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pr2bar-core.workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "pr2bar-core"
+description = "The pull request list, links, agent sessions and MCP server shared by every pr2bar front end"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+uuid.workspace = true
+dirs.workspace = true
+percent-encoding.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

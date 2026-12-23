@@ -1,0 +1,460 @@
+//! A small MCP server over stdin/stdout, started with `pr2bar --mcp`.
+//! It edits the shared list only. It has no access to the tokens.
+
+use crate::link::PrLink;
+use crate::models::{AppState, Group, TrackedPr, now};
+use crate::session::AgentSession;
+use crate::store::Store;
+use serde_json::{Map, Value, json};
+use std::collections::HashSet;
+use std::io::{self, BufRead, Write};
+use std::time::{Duration, Instant};
+
+const PROTOCOLS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+pub struct McpServer {
+    store: Store,
+    /// Where this server was started from: the coding agent session that uses it.
+    session: Option<AgentSession>,
+}
+
+enum ToolError {
+    /// Shown to the agent as is.
+    Message(String),
+    Io(io::Error),
+}
+
+impl From<io::Error> for ToolError {
+    fn from(e: io::Error) -> Self {
+        ToolError::Io(e)
+    }
+}
+
+fn fail<T>(message: impl Into<String>) -> Result<T, ToolError> {
+    Err(ToolError::Message(message.into()))
+}
+
+type Object = Map<String, Value>;
+
+impl McpServer {
+    pub fn new(store: Store, session: Option<AgentSession>) -> McpServer {
+        McpServer { store, session }
+    }
+
+    /// Answers one JSON-RPC message per line until stdin closes.
+    pub fn run(&self) -> io::Result<()> {
+        let stdin = io::stdin();
+        let mut stdout = io::stdout().lock();
+        for line in stdin.lock().lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(reply) = self.handle(&line) {
+                writeln!(stdout, "{reply}")?;
+                stdout.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The reply to one message, or None for a notification.
+    pub fn handle(&self, line: &str) -> Option<String> {
+        let Ok(Value::Object(message)) = serde_json::from_str::<Value>(line) else {
+            return Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}).to_string());
+        };
+        let id = message.get("id").filter(|v| !v.is_null())?.clone(); // none: a notification
+        let method = message.get("method")?.as_str()?; // none: a reply we never asked for
+        let empty = Value::Object(Object::new());
+        let params = message.get("params").filter(|p| p.is_object()).unwrap_or(&empty);
+        let ok = |result: Value| Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string());
+        let error = |code: i32, text: String| Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": text}}).to_string());
+
+        match method {
+            "initialize" => {
+                let asked = params["protocolVersion"].as_str().unwrap_or("");
+                let version = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[PROTOCOLS.len() - 1] };
+                ok(json!({
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "pr2bar", "title": "pr2bar", "version": env!("CARGO_PKG_VERSION")},
+                    "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Bitbucket and GitHub are supported. After opening a pull request for the user, offer to add it with add_prs.",
+                }))
+            }
+            "ping" => ok(json!({})),
+            "tools/list" => ok(json!({"tools": tools()})),
+            "tools/call" => {
+                let name = params["name"].as_str().unwrap_or("");
+                let args = params["arguments"].as_object().cloned().unwrap_or_default();
+                match self.call(name, &args) {
+                    None => error(-32602, format!("Unknown tool: {name}")),
+                    Some(Ok(result)) => ok(text_result(&result)),
+                    Some(Err(ToolError::Message(m))) => ok(json!({"content": [{"type": "text", "text": m}], "isError": true})),
+                    Some(Err(ToolError::Io(e))) => ok(json!({
+                        "content": [{"type": "text", "text": format!("Could not read or save the list: {e}")}], "isError": true
+                    })),
+                }
+            }
+            _ => error(-32601, format!("Method not found: {method}")),
+        }
+    }
+
+    /// None means there is no tool with this name.
+    fn call(&self, name: &str, args: &Object) -> Option<Result<Value, ToolError>> {
+        let result = match name {
+            "list_prs" => self.list_prs(args),
+            "add_prs" => self.add_prs(args),
+            "link_session" => self.link_session(args),
+            "wait_for" => self.wait_for(args),
+            "remove_prs" => self.remove_prs(args),
+            "move_prs" => self.move_prs(args),
+            "rename_group" => self.rename_group(args),
+            "remove_group" => self.remove_group(args),
+            "clear_merged" => self.clear_merged(args),
+            "refresh_prs" => self.refresh_prs(args),
+            _ => return None,
+        };
+        Some(result)
+    }
+
+    // Tools
+
+    fn list_prs(&self, args: &Object) -> Result<Value, ToolError> {
+        let state = self.store.read()?;
+        let group = group_arg(&state, args, "group")?;
+        Ok(self.describe(&state, group.as_ref(), &string(args, "status"), None))
+    }
+
+    fn add_prs(&self, args: &Object) -> Result<Value, ToolError> {
+        let given = refs(args)?;
+        let found: Vec<PrLink> = given.iter().flat_map(|g| PrLink::find(g)).collect();
+        let bad: Vec<&String> = given.iter().filter(|g| PrLink::find(g).is_empty()).collect();
+        if found.is_empty() {
+            let bad = bad.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+            return fail(format!(
+                "None of these is a pull request link pr2bar supports: {bad}. Expected https://github.com/<owner>/<repo>/pull/<number> or https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>, or the same kind of link on a company's own server."
+            ));
+        }
+        let result = self.store.edit(|state| {
+            let group = state.group_id_named(&string(args, "group"));
+            Ok::<_, io::Error>(state.add(&found, group.as_deref(), self.session.as_ref()))
+        })?;
+        let keys: HashSet<String> = found.iter().map(PrLink::key).collect();
+        // The app notices the change by itself; give it a moment so the reply can include the status.
+        self.wait(Duration::from_secs(10), |state| {
+            state.prs.iter().all(|p| !keys.contains(&p.key) || p.snapshot.is_some() || p.error.is_some())
+        });
+        let state = self.store.read()?;
+        let mut out = self.describe(&state, None, "", Some(&keys));
+        out["added"] = result.added.len().into();
+        out["moved"] = result.moved.len().into();
+        out["already_tracked"] = result.unchanged.len().into();
+        if !bad.is_empty() {
+            out["not_pull_request_links"] = json!(bad);
+        }
+        Ok(out)
+    }
+
+    fn link_session(&self, args: &Object) -> Result<Value, ToolError> {
+        let given = refs(args)?;
+        let Some(session) = &self.session else {
+            return fail("This isn't a session pr2bar can open. It works in Claude Code, and in agents running inside Orca or T3 Code.");
+        };
+        self.store.edit(|state| {
+            let (keys, missing) = tracked(state, &given);
+            if keys.is_empty() {
+                return fail(format!("Not tracked: {}", missing.join(", ")));
+            }
+            for pr in state.prs.iter_mut().filter(|p| keys.contains(&p.key)) {
+                pr.session = Some(session.clone());
+            }
+            let mut out = json!({"linked": keys.len(), "opens_in": session.app_name().unwrap_or("a terminal, with a copied command")});
+            if !missing.is_empty() {
+                out["not_tracked"] = json!(missing);
+            }
+            Ok(out)
+        })
+    }
+
+    fn wait_for(&self, args: &Object) -> Result<Value, ToolError> {
+        self.store.edit(|state| {
+            let one = |name: &str| -> Result<String, ToolError> {
+                let wanted = string(args, name);
+                let keys = state.keys_matching(&wanted);
+                match keys.as_slice() {
+                    [] => fail(format!("Not tracked: {wanted}. Add it with add_prs first.")),
+                    [key] => Ok(key.clone()),
+                    _ => fail(format!("{wanted} matches more than one pull request. Give the full link.")),
+                }
+            };
+            let key = one("link")?;
+            let first = if string(args, "after").is_empty() { None } else { Some(one("after")?) };
+            if !state.set_after(&key, first.as_deref()) {
+                return fail("They would end up waiting for each other.");
+            }
+            let after = first.map(|k| state.prs.iter().find(|p| p.key == k).map(|p| p.url.clone()).unwrap_or(k));
+            Ok(json!({"link": string(args, "link"), "after": after.unwrap_or_else(|| "nothing".into())}))
+        })
+    }
+
+    fn remove_prs(&self, args: &Object) -> Result<Value, ToolError> {
+        let given = refs(args)?;
+        self.store.edit(|state| {
+            let (keys, missing) = tracked(state, &given);
+            let gone = state.remove(&keys);
+            let mut out = json!({"removed": gone.prs.iter().map(|p| &p.url).collect::<Vec<_>>()});
+            if !missing.is_empty() {
+                out["not_tracked"] = json!(missing);
+            }
+            Ok(out)
+        })
+    }
+
+    fn move_prs(&self, args: &Object) -> Result<Value, ToolError> {
+        let given = refs(args)?;
+        self.store.edit(|state| {
+            let (keys, missing) = tracked(state, &given);
+            if keys.is_empty() {
+                return fail(format!("Not tracked: {}", missing.join(", ")));
+            }
+            let group = state.group_id_named(&string(args, "group"));
+            state.move_prs(&keys, group.as_deref());
+            let mut out = json!({"moved": keys.len(), "group": string(args, "group")});
+            if !missing.is_empty() {
+                out["not_tracked"] = json!(missing);
+            }
+            Ok(out)
+        })
+    }
+
+    fn rename_group(&self, args: &Object) -> Result<Value, ToolError> {
+        let new = string(args, "new_name");
+        if new.is_empty() {
+            return fail("new_name is empty.");
+        }
+        self.store.edit(|state| {
+            let Some(g) = group_arg(state, args, "group")? else { return fail("Give a group name.") };
+            if let Some(other) = state.group_named(&new).filter(|o| o.id != g.id) {
+                return fail(format!("A group called \"{}\" already exists.", other.name));
+            }
+            for x in state.groups.iter_mut().filter(|x| x.id == g.id) {
+                x.name = new.clone();
+            }
+            Ok(json!({"renamed": g.name, "to": new}))
+        })
+    }
+
+    fn remove_group(&self, args: &Object) -> Result<Value, ToolError> {
+        let with_prs = args.get("remove_prs").and_then(Value::as_bool).unwrap_or(false);
+        self.store.edit(|state| {
+            let Some(g) = group_arg(state, args, "group")? else { return fail("Give a group name.") };
+            let members = state.prs.iter().filter(|p| p.group_id.as_deref() == Some(&g.id)).count();
+            state.remove_group(&g.id, !with_prs);
+            let field = if with_prs { "removed_prs" } else { "ungrouped_prs" };
+            Ok(json!({"removed_group": g.name, field: members}))
+        })
+    }
+
+    fn clear_merged(&self, args: &Object) -> Result<Value, ToolError> {
+        self.store.edit(|state| {
+            let g = group_arg(state, args, "group")?;
+            let keys: Vec<String> = state
+                .prs
+                .iter()
+                .filter(|p| p.status() == Some(crate::Status::Merged))
+                .filter(|p| g.as_ref().is_none_or(|g| p.group_id.as_deref() == Some(&g.id)))
+                .map(|p| p.key.clone())
+                .collect();
+            let gone = state.remove(&keys);
+            Ok(json!({"removed": gone.prs.iter().map(|p| &p.url).collect::<Vec<_>>()}))
+        })
+    }
+
+    fn refresh_prs(&self, args: &Object) -> Result<Value, ToolError> {
+        let wanted = self.store.edit(|state| {
+            state.refresh_requested_at = Some(now());
+            group_arg(state, args, "group")
+        })?;
+        let asked = now();
+        self.wait(Duration::from_secs(25), |s| s.last_refresh.unwrap_or(0.0) >= asked);
+        Ok(self.describe(&self.store.read()?, wanted.as_ref(), "", None))
+    }
+
+    // Helpers
+
+    /// Gives the running app time to update the list. Returns at once if it isn't running.
+    fn wait(&self, limit: Duration, done: impl Fn(&AppState) -> bool) {
+        if !self.store.app_is_running() {
+            return;
+        }
+        let end = Instant::now() + limit;
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(300));
+            if self.store.read().is_ok_and(|s| done(&s)) {
+                return;
+            }
+        }
+    }
+
+    fn describe(&self, state: &AppState, group: Option<&Group>, status: &str, keys: Option<&HashSet<String>>) -> Value {
+        let list = |prs: &[&TrackedPr]| -> Vec<Value> { prs.iter().map(|pr| self.describe_pr(state, pr)).collect() };
+        let shown: Vec<&TrackedPr> = state
+            .prs
+            .iter()
+            .filter(|p| keys.is_none_or(|k| k.contains(&p.key)))
+            .filter(|p| status.is_empty() || p.status().map(|s| s.as_str()) == Some(status))
+            .collect();
+        let mut groups = Vec::new();
+        for g in state.groups.iter().filter(|g| group.is_none_or(|w| w.id == g.id)) {
+            let members: Vec<&TrackedPr> = shown.iter().copied().filter(|p| p.group_id.as_deref() == Some(&g.id)).collect();
+            if members.is_empty() && (keys.is_some() || !status.is_empty()) {
+                continue;
+            }
+            groups.push(json!({"group": g.name, "prs": list(&members)}));
+        }
+        let loose: Vec<&TrackedPr> = shown.iter().copied().filter(|p| p.group_id.is_none()).collect();
+        if group.is_none() && !loose.is_empty() {
+            groups.push(json!({"group": null, "prs": list(&loose)}));
+        }
+        let mut out = json!({"groups": groups});
+        if !self.store.app_is_running() {
+            out["note"] = "The pr2bar app isn't running, so statuses may be old. Changes are saved and checked when it opens.".into();
+        }
+        out
+    }
+
+    fn describe_pr(&self, state: &AppState, pr: &TrackedPr) -> Value {
+        let mut out = json!({"url": pr.url, "repo": pr.repo, "number": pr.number});
+        if let Some(s) = &pr.snapshot {
+            out["title"] = s.title.clone().into();
+            out["author"] = s.author.clone().into();
+            out["branch"] = format!("{} -> {}", s.source_branch, s.target_branch).into();
+            out["status"] = s.status.as_str().into();
+            out["summary"] = s.summary.clone().into();
+            out["can_merge"] = s.status.mergeable().map_or(Value::Null, Value::from);
+            if !s.checks.is_empty() {
+                let checks: Vec<Value> = s
+                    .checks
+                    .iter()
+                    .map(|c| {
+                        let mut item = json!({"name": c.label, "state": c.state.as_str(), "blocking": c.blocking});
+                        if let Some(d) = &c.detail {
+                            item["detail"] = d.clone().into();
+                        }
+                        item
+                    })
+                    .collect();
+                out["checks"] = checks.into();
+            }
+        } else if pr.error.is_none() {
+            out["status"] = "not checked yet".into();
+        }
+        if let Some(first) = state.blocker(pr) {
+            out["waiting_for"] = first.url.clone().into();
+            out["can_merge"] = false.into();
+        }
+        if let Some(e) = &pr.error {
+            out["error"] = e.clone().into();
+        }
+        if let Some(linked) = &pr.session {
+            let whose = if Some(linked) == self.session.as_ref() { "this session" } else { "another session" };
+            out["session_linked"] = whose.into();
+        }
+        out
+    }
+}
+
+fn text_result(result: &Value) -> Value {
+    let text = serde_json::to_string_pretty(result).unwrap_or_else(|_| "{}".into());
+    json!({"content": [{"type": "text", "text": text}]})
+}
+
+fn string(args: &Object, key: &str) -> String {
+    args.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string()
+}
+
+/// `links` as a list, or a single string.
+fn refs(args: &Object) -> Result<Vec<String>, ToolError> {
+    let list: Vec<String> = match args.get("links") {
+        Some(Value::Array(items)) => items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        Some(Value::String(s)) => vec![s.clone()],
+        _ => vec![],
+    };
+    if list.is_empty() {
+        return fail("Give at least one pull request link.");
+    }
+    Ok(list)
+}
+
+fn group_arg(state: &AppState, args: &Object, key: &str) -> Result<Option<Group>, ToolError> {
+    let wanted = string(args, key);
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    if let Some(found) = state.group_named(&wanted) {
+        return Ok(Some(found.clone()));
+    }
+    let known = state.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>().join(", ");
+    fail(format!("There is no group called \"{wanted}\". Groups: {}", if known.is_empty() { "none yet" } else { &known }))
+}
+
+fn tracked(state: &AppState, refs: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut keys, mut missing) = (Vec::new(), Vec::new());
+    for r in refs {
+        let k = state.keys_matching(r);
+        if k.is_empty() {
+            missing.push(r.clone());
+        } else {
+            keys.extend(k);
+        }
+    }
+    (keys, missing)
+}
+
+fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
+    json!({
+        "name": name, "title": title, "description": description,
+        "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false},
+        "annotations": {"title": title, "readOnlyHint": read_only, "destructiveHint": destructive, "openWorldHint": false},
+    })
+}
+
+fn text(description: &str) -> Value {
+    json!({"type": "string", "description": description})
+}
+
+pub fn tools() -> Vec<Value> {
+    let links = json!({"type": "array", "items": {"type": "string"}, "minItems": 1,
+                       "description": "Pull request links. For tracked ones, repo#12 also works."});
+    vec![
+        tool("list_prs", "List pull requests",
+             "List tracked pull requests by group, with status, whether each can be merged now, and which merge checks block it.",
+             json!({"group": text("Only this group, by name."),
+                    "status": {"type": "string", "enum": ["ready", "running", "blocked", "conflict", "draft", "merged", "declined", "unknown"],
+                               "description": "Only this status."}}), &[], true, false),
+        tool("add_prs", "Add pull requests",
+             "Track one or more Bitbucket or GitHub pull requests, optionally in a group. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
+             json!({"links": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Bitbucket or GitHub pull request links, also from a company's own server."},
+                    "group": text("Name of the group or piece of work, e.g. \"Checkout redesign\".")}), &["links"], false, false),
+        tool("link_session", "Link to this session",
+             "Connect tracked pull requests to this coding session, so the user can open it from the app. add_prs already does this for new ones; use this only for pull requests that were tracked before, when this session is the one that works on them.",
+             json!({"links": links}), &["links"], false, false),
+        tool("wait_for", "Wait for another pull request",
+             "Say that one tracked pull request must be merged after another, also across repos and groups. Until the other is merged, the app shows it as waiting and offers no Merge button. Leave after empty to undo it. This never merges anything.",
+             json!({"link": text("The pull request that has to wait."), "after": text("The pull request to merge first, or empty for no order.")}),
+             &["link", "after"], false, false),
+        tool("remove_prs", "Remove pull requests", "Stop tracking pull requests. Nothing changes in Bitbucket or GitHub.",
+             json!({"links": links}), &["links"], false, true),
+        tool("move_prs", "Move pull requests", "Move tracked pull requests to a group, created if needed. Leave group empty to ungroup them.",
+             json!({"links": links, "group": text("Target group name, or empty for no group.")}), &["links", "group"], false, false),
+        tool("rename_group", "Rename group", "Rename a group.",
+             json!({"group": text("Current name."), "new_name": text("New name.")}), &["group", "new_name"], false, false),
+        tool("remove_group", "Remove group", "Remove a group. Its pull requests stay tracked without a group unless remove_prs is true.",
+             json!({"group": text("Group name."), "remove_prs": {"type": "boolean", "description": "Also stop tracking its pull requests. Default false."}}),
+             &["group"], false, true),
+        tool("clear_merged", "Clear merged", "Stop tracking every merged pull request, in one group or everywhere.",
+             json!({"group": text("Only in this group.")}), &[], false, true),
+        tool("refresh_prs", "Check now", "Ask the app to check all pull requests now, then list the results.",
+             json!({"group": text("Only list this group.")}), &[], false, false),
+    ]
+}

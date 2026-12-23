@@ -1,0 +1,93 @@
+use pr2bar_core::mcp::{McpServer, tools};
+use pr2bar_core::{AgentSession, Store};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+fn server(dir: &std::path::Path, session: Option<AgentSession>) -> McpServer {
+    McpServer::new(Store::open(dir).unwrap(), session)
+}
+
+fn send(server: &McpServer, message: Value) -> Value {
+    serde_json::from_str(&server.handle(&message.to_string()).expect("a reply")).unwrap()
+}
+
+/// Calls a tool and returns its JSON answer, and whether it was an error.
+fn call(server: &McpServer, name: &str, args: Value) -> (Value, bool) {
+    let reply = send(server, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}));
+    let result = &reply["result"];
+    let text = result["content"][0]["text"].as_str().unwrap();
+    let error = result["isError"].as_bool().unwrap_or(false);
+    (serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into())), error)
+}
+
+#[test]
+fn protocol() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), None);
+    let init = send(&s, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}));
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    let newer = send(&s, json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}}));
+    assert_eq!(newer["result"]["protocolVersion"], "2025-11-25", "the newest known one");
+    assert_eq!(s.handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), None, "notifications get no reply");
+    assert_eq!(send(&s, json!("not an object"))["error"]["code"], -32700);
+    assert_eq!(send(&s, json!({"jsonrpc": "2.0", "id": 3, "method": "nope"}))["error"]["code"], -32601);
+    let unknown = send(&s, json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "merge_pr"}}));
+    assert_eq!(unknown["error"]["code"], -32602);
+    let listed = send(&s, json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"}));
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 10);
+    assert!(!tools().iter().any(|t| t["name"].as_str().unwrap().starts_with("merge")), "MCP has no merge tool");
+}
+
+#[test]
+fn edits_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = "4721a313-bd20-426e-b9c5-24ebcb598a52";
+    let env: HashMap<String, String> = [("CLAUDE_CODE_SESSION_ID".to_string(), chat.to_string())].into();
+    let s = server(dir.path(), AgentSession::from_env(&env, "/w"));
+
+    let (added, error) = call(&s, "add_prs", json!({
+        "links": ["https://github.com/acme/web/pull/1 and https://bitbucket.org/acme/api/pull-requests/2", "not a link"],
+        "group": "Checkout"
+    }));
+    assert!(!error);
+    assert_eq!(added["added"], 2);
+    assert_eq!(added["not_pull_request_links"], json!(["not a link"]));
+    assert!(added["note"].as_str().unwrap().contains("isn't running"));
+    let first = &added["groups"][0];
+    assert_eq!(first["group"], "Checkout");
+    assert_eq!(first["prs"][0]["status"], "not checked yet");
+    assert_eq!(first["prs"][0]["session_linked"], "this session");
+
+    let (_, error) = call(&s, "add_prs", json!({"links": ["nothing here"]}));
+    assert!(error, "no links at all");
+
+    let (order, error) = call(&s, "wait_for", json!({"link": "web#1", "after": "api#2"}));
+    assert!(!error);
+    assert_eq!(order["after"], "https://bitbucket.org/acme/api/pull-requests/2");
+    let (_, error) = call(&s, "wait_for", json!({"link": "api#2", "after": "web#1"}));
+    assert!(error, "no circles");
+    let (listed, _) = call(&s, "list_prs", json!({"group": "checkout"}));
+    assert_eq!(listed["groups"][0]["prs"][0]["waiting_for"], "https://bitbucket.org/acme/api/pull-requests/2");
+    assert_eq!(listed["groups"][0]["prs"][0]["can_merge"], false);
+
+    let (other, _) = call(&server(dir.path(), None), "list_prs", json!({}));
+    assert_eq!(other["groups"][0]["prs"][0]["session_linked"], "another session");
+    let (_, error) = call(&server(dir.path(), None), "link_session", json!({"links": ["web#1"]}));
+    assert!(error, "only from a session pr2bar can open");
+
+    let (missing, error) = call(&s, "list_prs", json!({"group": "Nope"}));
+    assert!(error);
+    assert_eq!(missing, json!("There is no group called \"Nope\". Groups: Checkout"));
+
+    let (_, error) = call(&s, "rename_group", json!({"group": "Checkout", "new_name": "Payments"}));
+    assert!(!error);
+    let (moved, _) = call(&s, "move_prs", json!({"links": ["acme/api#2", "x#9"], "group": ""}));
+    assert_eq!((moved["moved"].clone(), moved["not_tracked"].clone()), (json!(1), json!(["x#9"])));
+    let (gone, _) = call(&s, "remove_group", json!({"group": "payments"}));
+    assert_eq!(gone, json!({"removed_group": "Payments", "ungrouped_prs": 1}));
+    let (removed, _) = call(&s, "remove_prs", json!({"links": "web#1"}));
+    assert_eq!(removed["removed"], json!(["https://github.com/acme/web/pull/1"]));
+    let (left, _) = call(&s, "list_prs", json!({}));
+    assert_eq!(left["groups"][0]["group"], Value::Null);
+    assert_eq!(left["groups"][0]["prs"].as_array().unwrap().len(), 1);
+}
