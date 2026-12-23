@@ -15,7 +15,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+keyring = "4"
 notify-rust = "4"
 
 [build-dependencies]
@@ -28,7 +28,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 # Fitting in on GNOME. The same versions Tauri uses, so nothing more is built.
 [target.'cfg(target_os = "linux")'.dependencies]
-gdk = "0.18"
-gio = "0.18"
-gtk = "0.18"
+gdk = "0.19"
+gio = "0.22"
+gtk = "0.19"
 ksni = { version = "0.3.9", features = ["blocking"] }

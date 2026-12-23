@@ -22,8 +22,8 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
-if ! command -v cargo >/dev/null || ! cargo --version | awk '{split($2, v, "."); exit !(v[1] > 1 || v[2] >= 89)}'; then
-  echo "Rust 1.89 or later is needed. Install it from https://rustup.rs, then run this again."
+if ! command -v cargo >/dev/null || ! cargo --version | awk '{split($2, v, "."); exit !(v[1] > 1 || v[2] >= 92)}'; then
+  echo "Rust 1.92 or later is needed. Install it from https://rustup.rs, then run this again."
   exit 1
 fi
 has_libraries() {

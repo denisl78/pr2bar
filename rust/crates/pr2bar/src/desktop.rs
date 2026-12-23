@@ -37,13 +37,14 @@ pub fn follow_dark_style(app: &AppHandle) {
     apply(app, now.ok().as_ref().and_then(number));
 
     let handle = app.clone();
-    bus.signal_subscribe(Some(PORTAL), Some(SETTINGS), Some("SettingChanged"), Some(PATH), Some(APPEARANCE),
-        gio::DBusSignalFlags::NONE, move |_, _, _, _, _, args| {
+    let subscription = bus.subscribe_to_signal(Some(PORTAL), Some(SETTINGS), Some("SettingChanged"), Some(PATH), Some(APPEARANCE),
+        gio::DBusSignalFlags::NONE, move |signal| {
+            let args = signal.parameters;
             if args.child_value(1).str() == Some("color-scheme") {
                 apply(&handle, number(&args.child_value(2)));
             }
         });
-    std::mem::forget(bus); // the subscription lasts as long as the app
+    std::mem::forget(subscription); // it lasts as long as the app
 }
 
 fn apply(app: &AppHandle, scheme: Option<u32>) {

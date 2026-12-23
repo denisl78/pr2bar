@@ -6,7 +6,7 @@ members = ["crates/pr2bar-core", "crates/pr2bar"]
 version = "1.8.2"
 edition = "2024"
 license = "MIT"
-rust-version = "1.89"   # std File::lock
+rust-version = "1.92"   # Tauri 2.13
 
 [workspace.dependencies]
 pr2bar-core = { path = "crates/pr2bar-core" }
@@ -14,7 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
 uuid = { version = "1", features = ["v4"] }
-dirs = "6"
+dirs = "7"
 percent-encoding = "2"
 tempfile = "3"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
