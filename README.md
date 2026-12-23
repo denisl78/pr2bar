@@ -162,7 +162,8 @@ Windsurf and the Claude desktop app. Everything else in those files stays as it 
 
 In Settings, copy the Claude Code command or the JSON config for other tools. It has the right path for your computer, such as:
 
-    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp                                  # Linux
+    claude mcp add --scope user pr2bar -- /usr/bin/pr2bar --mcp                                      # Linux, from the .deb or .rpm
+    claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp                                  # Linux, from source
     claude mcp add --scope user pr2bar -- /Applications/pr2bar.app/Contents/MacOS/pr2bar --mcp  # macOS
 
 Tools: `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
