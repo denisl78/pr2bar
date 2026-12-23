@@ -1,5 +1,5 @@
-//! The Swift app's tests of checking, notifying and merging, against the same pretend Bitbucket and GitHub
-//! (`Tests/mock_server.py`). One test, in order, like the original: each part builds on the one before.
+//! Tests of checking, notifying and merging, against the same pretend Bitbucket and GitHub
+//! (`mock_server.py`). One test, in order: each part builds on the one before.
 
 use pr2bar_core::changes::ChangeEvent;
 use pr2bar_core::client::{Client, Credential, ServiceError};
@@ -22,7 +22,7 @@ struct Mock {
 impl Mock {
     fn start() -> Mock {
         let port = 20000 + (std::process::id() % 20000) as u16;
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Tests/mock_server.py");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock_server.py");
         let process = Command::new("python3").arg(script).arg(port.to_string()).spawn().expect("python3");
         for _ in 0..50 {
             if TcpStream::connect(("127.0.0.1", port)).is_ok() {

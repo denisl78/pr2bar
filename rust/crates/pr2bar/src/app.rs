@@ -1,4 +1,4 @@
-//! The tray app: an icon in the panel or menu bar, and the same page as the macOS app in a small window.
+//! The tray app: an icon in the panel or menu bar, and the page in a small window.
 //!
 //! The page sends actions with `webkit.messageHandlers.app.postMessage`, which build.rs maps to the
 //! `message` command; the app answers by calling `app.update(...)`, `app.toast(...)` and so on in the page.
@@ -28,7 +28,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 
 const WIDTH: f64 = 390.0;
-const INSTRUCTIONS: &str = include_str!("../../../../Resources/agent-instructions.md");
+const INSTRUCTIONS: &str = include_str!("../agent-instructions.md");
 const LATER: &str = "This isn't on Linux yet.";
 const MAIN_HOSTS: [&str; 2] = ["bitbucket.org", "github.com"];
 
@@ -595,7 +595,7 @@ fn toast(app: &AppHandle, text: &str, undo: bool) {
     run_js(app, &format!("app.toast({}, {undo})", js(text)));
 }
 
-/// Sends the list to the page, in the shape the macOS app sends it. What isn't on Linux yet is empty or off.
+/// Sends the list to the page, in the shape it expects. What isn't ported yet is empty or off.
 fn push(app: &AppHandle) {
     let s = state(app);
     let shared = shared(app);
