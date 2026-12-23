@@ -741,6 +741,7 @@ function renderSettings() {
     h("div", { class: "sec" }, h("h2", {}, "Preferences"),
       h("label", { class: "opt" }, h("span", {}, "Check every"), h("select", { onchange: e => send("setInterval", { seconds: +e.target.value }) },
         [[60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"]].map(([v, t]) => h("option", { value: v, selected: v === st.intervalSeconds }, t)))),
+      h("label", { class: "opt", title: "At the next check. In a group they stay until all of it is merged." }, h("span", {}, "Remove merged ones from the list"), h("input", { type: "checkbox", checked: !!model.find?.clean, onchange: e => send("setFind", { name: "cleanMerged", on: e.target.checked }) })),
       toggle("Notify me when a status changes", st.notifications, "setNotifications"),
       h("label", { class: "opt" }, h("span", {}, "Notify me when someone comments"), h("input", { type: "checkbox", checked: !!model.find?.comments, onchange: e => send("setFind", { name: "commentNotify", on: e.target.checked }) })),
       model.notificationsBlocked && st.notifications && blockedNote(),
