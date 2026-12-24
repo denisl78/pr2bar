@@ -165,7 +165,7 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 .btns { display: flex; gap: 8px; align-items: center; }
 .btn { height: 25px; padding: 0 11px; border-radius: 6px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
 .btn:hover { background: var(--hover); }
-.btn.go { background: var(--focus); color: #fff; box-shadow: none; }
+.btn.go { background: var(--focus); color: var(--on-focus, #fff); box-shadow: none; }
 @media (prefers-color-scheme: dark) { .btn.go { color: #0b1a2b; } }
 .btn:disabled { opacity: .5; }
 .link { color: var(--focus); } .link:hover { text-decoration: underline; }
@@ -810,6 +810,14 @@ const app = {
   sessionProblem(key, text) {
     mergeProblem[key] = { text, resume: !!model.prs.find(p => p.key === key)?.session?.claudeSession };
     render();
+  },
+  // Linux: the GTK theme's colors and font, in place of the page's own.
+  theme(t) {
+    const root = document.documentElement.style;
+    for (const [name, value] of Object.entries(t.vars)) root.setProperty(name, value);
+    root.setProperty("color-scheme", t.dark ? "dark" : "light");
+    if (t.font) document.body.style.font = t.font;
+    lastHeight = 0; fit();
   },
   opened() { lastHeight = 0; if (inSettings) { send("checkAgents"); renderSettings(); } else { render(); $("paste").focus(); } },
 };
