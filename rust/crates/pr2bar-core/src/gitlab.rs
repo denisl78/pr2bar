@@ -3,6 +3,7 @@
 use crate::client::{Answer, Client, Credential, MergeAnswer, Result, ServiceError, header_f64, read_answer};
 use crate::comments::Comment;
 use crate::discovery::{Findings, FoundPr, Search, service_date};
+use crate::issues::Issue;
 use crate::json::{arr, int};
 use crate::link::PrLink;
 use crate::models::Snapshot;
@@ -188,5 +189,24 @@ impl Client {
             },
             Err(e) => Err(e),
         }
+    }
+}
+
+// Issues
+
+impl Client {
+    /// Open issues assigned to the user, the most recently updated first.
+    pub fn gitlab_issues(&self, host: &str) -> Result<Vec<Issue>> {
+        let url = format!("{}/v4/issues?scope=assigned_to_me&state=opened&order_by=updated_at&sort=desc&per_page=50", self.gitlab_root(host));
+        let answer = self.get(&url, host, None)?;
+        Ok(arr(&answer)
+            .iter()
+            .filter_map(|i| {
+                let url = i["web_url"].as_str()?;
+                let full = i["references"]["full"].as_str().unwrap_or("");
+                let project = full.rsplit_once('#').map_or(full, |(p, _)| p).to_string();
+                Some(Issue::new_from(url, format!("#{}", int(&i["iid"])?), i["title"].as_str().unwrap_or("Untitled"), project, None, "gitlab", host, service_date(i["updated_at"].as_str())))
+            })
+            .collect())
     }
 }
