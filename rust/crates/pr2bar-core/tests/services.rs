@@ -1222,3 +1222,42 @@ fn merged_ones_that_can_go() {
     set(&mut s, 3, "MERGED");
     assert_eq!(done(&s), ["1", "3", "4"], "the whole group is merged");
 }
+
+#[test]
+fn issues_assigned_to_me() {
+    use pr2bar_core::issues::Issue;
+    let mock = Mock::start();
+    let creds: HashMap<String, Credential> = [("acme.atlassian.net", "dc"), ("github.com", "gh"), ("gitlab.com", "gl")]
+        .into_iter()
+        .map(|(h, t)| (h.to_string(), Credential { email: String::new(), token: t.into() }))
+        .collect();
+    let lookup = creds.clone();
+    let c = Client::with(Arc::new(move |h: &str| lookup.get(h).cloned()), Some(mock.base.clone()), Duration::ZERO);
+    let ids = |list: Vec<Issue>| list.into_iter().map(|i| format!("{} {} {} {:?}", i.id, i.project, i.title, i.status)).collect::<Vec<_>>();
+
+    mock.set(json!({"POST /rest/api/3/search/jql": {"_code": 200, "_body": {"issues": [
+        {"key": "ACME-7", "fields": {"summary": "Fix the login page", "status": {"name": "In Progress"}, "updated": "2026-01-02T10:00:00.000+0000", "project": {"key": "ACME", "name": "Acme Web"}}},
+        {"key": "OPS-3", "fields": {"summary": "Rotate keys", "status": {"name": "To Do"}, "project": {"key": "OPS"}}}]}}}));
+    let jira = c.jira_issues("acme.atlassian.net", &["acme".into()]).unwrap();
+    assert_eq!(ids(jira.clone()), ["ACME-7 Acme Web Fix the login page Some(\"In Progress\")", "OPS-3 OPS Rotate keys Some(\"To Do\")"]);
+    assert_eq!(jira[0].url, "https://acme.atlassian.net/browse/ACME-7");
+    assert_eq!(jira[0].updated, Some(1767348000.0), "Jira's date");
+    let sent: Value = serde_json::from_str(mock.merges().last().unwrap()[1].as_str().unwrap()).unwrap();
+    assert!(sent["jql"].as_str().unwrap().contains(r#"project in ("ACME")"#), "only the chosen projects");
+    mock.set(json!({"POST /rest/api/3/search/jql": {"_code": 401}}));
+    assert_eq!(c.jira_issues("acme.atlassian.net", &[]).unwrap_err().message(Service::Bitbucket), "Bitbucket rejected the token");
+    mock.set(json!({"/rest/api/3/myself": {"accountId": "x"}}));
+    assert_eq!(c.jira_verify("acme.atlassian.net", &creds["acme.atlassian.net"]), None, "a working token");
+
+    mock.set(json!({"GQL search": {"data": {"search": {"nodes": [
+        {"url": "https://github.com/acme/web/issues/45", "number": 45, "title": "Broken link", "updatedAt": "2026-01-02T10:00:00Z", "repository": {"nameWithOwner": "acme/web"}},
+        {}]}}}}));
+    assert_eq!(ids(c.github_issues("github.com").unwrap()), ["#45 acme/web Broken link None"], "GitHub, skipping what isn't an issue");
+    assert!(mock.dump()["searched"]["q"].as_str().unwrap().contains("is:issue is:open archived:false assignee:@me"));
+
+    mock.set(json!({"/api/v4/issues": [{"web_url": "https://gitlab.com/acme/api/-/issues/12", "iid": 12, "title": "Slow search",
+        "updated_at": "2026-01-02T10:00:00.000Z", "references": {"full": "acme/api#12"}}]}));
+    let gitlab = c.gitlab_issues("gitlab.com").unwrap();
+    assert_eq!(ids(gitlab.clone()), ["#12 acme/api Slow search None"]);
+    assert_eq!(gitlab[0].key, "gitlab.com/acme/api/-/issues/12");
+}

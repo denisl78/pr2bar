@@ -94,6 +94,11 @@ pub struct Saved {
     pub repos: Vec<String>,
     /// Servers whose reviews were read before. The first answer never notifies.
     pub checked: BTreeSet<String>,
+    /// Issues assigned to the user that aren't done, from every connected source.
+    pub issues: Vec<crate::issues::Issue>,
+    /// Issues seen before, so that only newly assigned ones notify, and sources read before: their first answer never does.
+    pub issues_seen: BTreeSet<String>,
+    pub issues_checked: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -110,6 +115,7 @@ pub struct Discovery {
     pub problems: Vec<Problem>,
     /// Show and tell only about ones from the last so many days. 0 for all.
     pub days: u32,
+    pub issue_problems: Vec<Problem>,
 }
 
 fn by_since(a: &FoundPr) -> f64 {
@@ -120,7 +126,7 @@ impl Discovery {
     pub fn load(directory: impl Into<PathBuf>) -> Discovery {
         let file = directory.into().join("found.json");
         let saved = std::fs::read(&file).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-        Discovery { file, saved, problems: vec![], days: 0 }
+        Discovery { file, saved, problems: vec![], days: 0, issue_problems: vec![] }
     }
 
     /// Older ones are still kept, so that a change of `days` shows at once and loses no choices.
@@ -282,6 +288,54 @@ impl Discovery {
             .collect();
         asked.retain(|p| self.is_recent(p));
         asked
+    }
+
+    /// Takes in the issues from each source and returns the newly assigned ones. A source that couldn't be reached
+    /// keeps what was found before; sources that aren't in `results` are forgotten.
+    pub fn take_issues(&mut self, results: &BTreeMap<String, Result<Vec<crate::issues::Issue>, ServiceError>>) -> Vec<crate::issues::Issue> {
+        let mut new = vec![];
+        self.change(|s| {
+            s.issues.retain(|i| results.contains_key(&i.host));
+            s.issues_checked.retain(|h| results.contains_key(h));
+            for (host, result) in results {
+                let Ok(found) = result else { continue };
+                if s.issues_checked.contains(host) {
+                    new.extend(found.iter().filter(|i| !s.issues_seen.contains(&i.key)).cloned());
+                }
+                s.issues.retain(|i| &i.host != host);
+                s.issues.extend(found.iter().cloned());
+                s.issues_checked.insert(host.clone());
+            }
+            s.issues_seen = s.issues.iter().map(|i| i.key.clone()).collect();
+            s.issues.sort_by(|a, b| b.updated.unwrap_or(0.0).total_cmp(&a.updated.unwrap_or(0.0)));
+        });
+        self.issue_problems = results
+            .iter()
+            .filter_map(|(host, r)| r.as_ref().err().map(|e| Problem { host: host.clone(), text: e.message(Service::Bitbucket).replace("Bitbucket", host), needs_scope: false }))
+            .collect();
+        new
+    }
+
+    pub fn issue_events(assigned: &[crate::issues::Issue]) -> Vec<ChangeEvent> {
+        if assigned.len() > 3 {
+            return vec![ChangeEvent {
+                key: "pr2bar".into(),
+                url: String::new(),
+                title: format!("{} issues assigned to you", assigned.len()),
+                subtitle: String::new(),
+                body: assigned.iter().take(3).map(|i| i.title.clone()).collect::<Vec<_>>().join("\n"),
+            }];
+        }
+        assigned
+            .iter()
+            .map(|i| ChangeEvent {
+                key: i.key.clone(),
+                url: i.url.clone(),
+                title: "Assigned to you".into(),
+                subtitle: if i.id.starts_with('#') { format!("{} {}", i.project.rsplit('/').next().unwrap_or(&i.project), i.id) } else { i.id.clone() },
+                body: i.title.clone(),
+            })
+            .collect()
     }
 
     pub fn events(asked: &[FoundPr]) -> Vec<ChangeEvent> {

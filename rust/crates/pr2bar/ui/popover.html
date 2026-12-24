@@ -508,9 +508,11 @@ function render() {
     $("paste").placeholder = "Paste pull request or merge request links";
   }
   const list = $("list"), split = hasReviews();
-  if (!split) tab = "mine";
+  if ((tab === "review" && !split) || (tab === "issues" && !hasIssues())) tab = "mine";
   renderTabs(split);
+  $("filter").placeholder = tab === "issues" ? "Filter issues" : tab === "review" ? "Filter reviews" : "Filter pull requests";
   if (tab === "review") list.replaceChildren(...reviewList());
+  else if (tab === "issues") list.replaceChildren(...issueList());
   else if (!model.prs.length && !model.groups.length) {
     list.replaceChildren(...foundList(), h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Click Add PR/MR, or copy one or more pull request links and press ⌘V here. Bitbucket, GitHub and GitLab are supported."));
   } else {
@@ -536,14 +538,20 @@ const hasReviews = () => !!model.find?.reviews && model.connections.some(c => c.
 const scopeLink = x => h("button", { class: "link", onclick: () => { editing[x.host] = true; showSettings(); } }, "Update token");
 const daysSince = t => { const a = new Date(t * 1000), b = new Date(); a.setHours(0, 0, 0, 0); b.setHours(0, 0, 0, 0); return Math.max(0, Math.round((b - a) / 864e5)); };
 function showTab(name) { tab = name; asking = null; $("scroll").scrollTop = 0; render(); }
+const hasIssues = () => !!model.find?.issues && (!!model.jira || model.connections.some(c => c.connected && c.service !== "bitbucket"));
 function renderTabs(split) {
   const waiting = (model.reviews || []).filter(r => !r.changesAsked).length, focused = $("tabs").contains(document.activeElement);
   const talk = model.prs.reduce((n, p) => n + unreadOf(p).length, 0);
   const one = (name, text, count) => h("button", { role: "tab", "aria-selected": String(tab === name), tabindex: tab === name ? null : "-1", onclick: () => showTab(name),
-    onkeydown: e => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) showTab(name === "mine" ? "review" : "mine"); } }, text, h("span", { class: "n" }, String(count)),
+    onkeydown: e => {
+      if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+      const names = shown.map(t => t[0]), at = names.indexOf(name);
+      showTab(names[(at + (e.key === "ArrowRight" ? 1 : names.length - 1)) % names.length]);
+    } }, text, h("span", { class: "n" }, String(count)),
     name === "mine" && talk > 0 && h("span", { class: "talk", title: commentCount(talk) }, I.talk(), String(talk)));
-  $("tabs").hidden = !split;
-  $("tabs").replaceChildren(...(split ? [one("mine", "Mine", model.prs.length), one("review", "To review", waiting)] : []));
+  const shown = [["mine", "Mine", model.prs.length], split && ["review", "To review", waiting], hasIssues() && ["issues", "Issues", (model.issues || []).length]].filter(Boolean);
+  $("tabs").hidden = shown.length < 2;
+  $("tabs").replaceChildren(...(shown.length > 1 ? shown.map(t => one(...t)) : []));
   if (focused) $("tabs").querySelector("[aria-selected=true]")?.focus();
   const found = model.found || [];
   if (!found.length) choosing = false;
@@ -583,6 +591,24 @@ function reviewList() {
   if (author.length) out.push(h("div", { class: "group loose" }, h("div", { class: "ghead" },
     h("button", { class: "chev" + (authorOpen ? " open" : ""), "aria-expanded": String(authorOpen), "aria-label": "Waiting for the author", onclick: () => { authorOpen = !authorOpen; render(); } }, I.chev()),
     h("span", { class: "name" }, "Waiting for the author"), h("span", { class: "count" }, String(author.length))), authorOpen && author.map(row)));
+  return out;
+}
+const issueFits = i => !query || fits([i.title, i.id, i.project, i.status]);
+function issueRow(i) {
+  const where = i.id.startsWith("#") ? i.project.split("/").pop() : i.project;
+  return h("div", { class: "pr" }, h("div", { class: "row" }, h("span", { class: "mark running" }, svg(16, 16, MARK.review)),
+    h("button", { class: "main", title: `${i.title}\n${i.url}`, "aria-label": `${i.id} ${i.title}. Open`, onclick: () => send("openIssue", { key: i.key }) },
+      h("div", { class: "title", dir: "auto" }, i.title),
+      h("div", { class: "sub" }, h("span", { class: "num" }, i.id), h("span", { class: "repo" }, where),
+        h("span", { class: "why" }, i.status || ""), i.updated && h("span", { class: "when", title: whenLong(i.updated) }, when(i.updated))))));
+}
+function issueList() {
+  const out = (model.issueProblems || []).map(x => h("div", { class: "note", style: "margin:2px 10px 8px" }, h("span", {}, `${x.text}. Showing what was found before.`)));
+  const issues = (model.issues || []).filter(issueFits);
+  if (issues.length) out.push(h("div", { class: "group loose" }, issues.map(issueRow)));
+  else if (query) out.push(noMatch());
+  else out.push(h("div", { class: "empty" }, h("b", {}, "No open issues assigned to you"),
+    !model.jira && h("span", {}, "To see Jira issues too, ", h("button", { class: "link", onclick: showSettings }, "connect Jira"), ".")));
   return out;
 }
 function updateParts(u) {
@@ -776,6 +802,42 @@ function renderGuide() {
 }
 const blockedNote = () => h("p", {}, "macOS is blocking notifications for this app. ", h("button", { class: "link", onclick: () => send("openNotificationSettings") }, "Open System Settings"));
 
+function jiraAccount() {
+  const j = model.jira, key = "jira", form = editing[key] || false;
+  const edit = () => { editing[key] = true; renderSettings(); document.querySelector('[data-host="jira"] input')?.focus(); };
+  const head = h("div", { class: "who" }, svg(14, 16, j ? MARK.merged : MARK.draft, j ? "merged" : "draft"),
+    h("span", {}, j ? `Jira at ${j.site}${j.email ? ` as ${j.email}` : ""}` : "Jira"),
+    !form && h("button", { class: j ? "link" : "btn", "aria-label": j ? "Change Jira" : "Connect Jira", onclick: edit }, j ? "Change" : "Connect"),
+    j && !form && h("button", { class: "link", "aria-label": "Remove Jira", onclick: () => send("removeJira") }, "Remove"));
+  if (!form) return h("div", { class: "acct" }, head);
+  const site = h("input", { class: "in", placeholder: "Site, such as your-company.atlassian.net", "aria-label": "Jira site", value: j?.site || "" });
+  const email = h("input", { class: "in", type: "email", placeholder: "Atlassian account email", "aria-label": "Atlassian account email", value: j?.email || "" });
+  const token = h("input", { class: "in", type: "password", autocomplete: "off", placeholder: "API token", "aria-label": "Jira API token" });
+  const save = () => {
+    if (!site.value.trim()) return site.focus(); if (!email.value.trim()) return email.focus(); if (!token.value.trim()) return token.focus();
+    saving[key] = true; delete problems[key]; button.disabled = true; button.textContent = "Checking";
+    send("saveJira", { site: site.value.trim(), email: email.value.trim(), token: token.value.trim() });
+  };
+  const button = h("button", { class: "btn go", onclick: save, disabled: !!saving[key] }, saving[key] ? "Checking" : "Save token");
+  token.addEventListener("keydown", e => e.key === "Enter" && save());
+  return h("div", { class: "acct", "data-host": key }, head,
+    h("p", {}, "Shows the Jira issues assigned to you in the Issues tab. Create an API token for your Atlassian account; pr2bar only reads issues."),
+    site, email, token, problems[key] && h("div", { class: "err", role: "alert" }, problems[key]),
+    h("div", { class: "btns" }, button,
+      h("button", { class: "btn", onclick: () => { delete editing[key]; delete problems[key]; renderSettings(); } }, "Cancel"),
+      h("button", { class: "link", onclick: () => send("openJiraTokenPage") }, "Create a token")));
+}
+function issueSettings() {
+  const f = model.find || {};
+  const flip = (label, name, key) => h("label", { class: "opt" }, h("span", {}, label), h("input", { type: "checkbox", checked: !!f[key], onchange: e => send("setFind", { name, on: e.target.checked }) }));
+  const projects = h("input", { class: "in", style: "margin:6px 0 0", placeholder: "All projects", "aria-label": "Only these Jira projects", value: f.jiraProjects || "",
+    onchange: () => send("setJiraProjects", { text: projects.value }), onkeydown: e => { if (e.key === "Enter") projects.blur(); } });
+  return h("div", { class: "sec" }, h("h2", {}, "Issues"),
+    h("p", {}, "Open issues assigned to you, from Jira, GitHub and GitLab, in their own tab."),
+    flip("Show issues assigned to me", "issues", "issues"),
+    f.issues && flip("Notify me when an issue is assigned to me", "issueNotify", "issueNotify"),
+    f.issues && model.jira && h("label", { class: "opt", style: "display:block" }, h("span", {}, "Only these Jira projects, such as PROJ, OPS"), projects));
+}
 function findSettings() {
   const f = model.find || {}, flip = (label, name, key) => h("label", { class: "opt" }, h("span", {}, label), h("input", { type: "checkbox", checked: !!f[key], onchange: e => send("setFind", { name, on: e.target.checked }) }));
   const scope = model.findProblems?.find(x => x.needsScope);
@@ -802,8 +864,9 @@ function renderSettings() {
   const st = model.settings;
   $("shead").replaceChildren(iconButton(I.back, "Back", hideSettings), "Settings");
   $("sbody").replaceChildren(
-    h("div", { class: "sec" }, h("h2", {}, "Accounts"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes on Bitbucket, GitHub or GitLab unless you confirm it."), model.connections.map(account)),
+    h("div", { class: "sec" }, h("h2", {}, "Accounts"), h("p", {}, "Tokens are kept in your Mac's Keychain. Nothing changes on Bitbucket, GitHub or GitLab unless you confirm it."), model.connections.map(account), jiraAccount()),
     ...(model.connections.some(c => c.connected) ? findSettings() : []),
+    issueSettings(),
     h("div", { class: "sec" }, h("h2", {}, "Coding agents"),
       h("p", {}, "Let them add, move and remove pull requests here. Each file is backed up before it changes."),
       agentList(), h("p", { style: "margin:10px 0 0" }, "For another tool, set it up by hand:"), otherAgents()),
