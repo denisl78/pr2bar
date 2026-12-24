@@ -16,7 +16,7 @@ with MATE, Xfce, KDE or GNOME. pr2bar uses GTK 3, which every one of these has, 
 
 ### From a package
 
-The packages need Ubuntu 22.04, Debian 12 or Fedora 40, or later. Up to 2.4.2, the `.deb` needs Ubuntu 24.04 or Debian 13.
+The packages need Ubuntu 22.04, Debian 12 or Fedora 40, or later.
 
 Download the `.deb` or `.rpm` from [Releases](https://github.com/denisl78/pr2bar/releases), or from the latest
 [build](https://github.com/denisl78/pr2bar/actions) (pr2bar-deb or pr2bar-rpm), then:
@@ -81,11 +81,11 @@ open Settings (the sliders icon at the bottom right) and tick Open at login.
       gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
 - **Wayland:** the app runs through XWayland, so its window can open by the panel. Set `GDK_BACKEND` to choose otherwise.
 
-## 2. Connect Bitbucket, GitHub or GitLab
+## 2. Connect Bitbucket, GitHub, GitLab or Jira
 
 Open the app, then Settings. For the tokens and their permissions, see
-[Connect Bitbucket](../README.md#connect-bitbucket), [Connect GitHub](../README.md#connect-github) and
-[Connect GitLab](../README.md#connect-gitlab).
+[Connect Bitbucket](../README.md#connect-bitbucket), [Connect GitHub](../README.md#connect-github),
+[Connect GitLab](../README.md#connect-gitlab) and [Connect Jira](../README.md#connect-jira).
 pr2bar tries a token before it keeps it, and keeps it in the system keyring (GNOME Keyring or KWallet), never in the
 list's folder.
 
@@ -186,8 +186,3 @@ change anything on Bitbucket, GitHub or GitLab.
   requests keep their last status, and are checked again a minute later, the ones that waited longest first.
 - **Anything else with Bitbucket, GitHub or GitLab:** `PR2BAR_DEBUG=1 pr2bar` writes each answer's status and rate limit
   headers to stderr, never a token. Quit the app from its menu first.
-
-## Still to port
-
-- Opening sessions in Orca (`orca-ide` on Linux) and T3 Code
-- Updates from the app
