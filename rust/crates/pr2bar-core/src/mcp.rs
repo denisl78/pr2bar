@@ -10,6 +10,37 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 
+/// The request handed to the updated program when this one switches to it.
+const HANDED_OVER: &str = "PR2BAR_MCP_REQUEST";
+/// How many times this server has switched, so that it can never keep switching.
+const SWITCHES: &str = "PR2BAR_MCP_SWITCHES";
+
+/// After an update, agents keep running the old program until their session restarts. Instead, the server switches
+/// itself to the updated program between two requests: same process, same pipes to the agent, same session details,
+/// so the agent notices nothing. It keeps nothing in memory between requests, so nothing is lost.
+#[cfg(target_os = "linux")]
+fn replace_if_updated(request: &str) {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::fs::read_link("/proc/self/exe") else { return };
+    let exe = exe.to_string_lossy().into_owned();
+    // Replaced while it ran: Linux shows the old program as deleted. The new one is at the same path.
+    let Some(path) = exe.strip_suffix(" (deleted)") else { return };
+    let switches: u32 = std::env::var(SWITCHES).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    if switches >= 5 || !std::path::Path::new(path).is_file() {
+        return;
+    }
+    let error = std::process::Command::new(path)
+        .args(std::env::args_os().skip(1))
+        .env(HANDED_OVER, request)
+        .env(SWITCHES, (switches + 1).to_string())
+        .exec();
+    // Only reached when the switch failed: this one carries on.
+    eprintln!("pr2bar: couldn't switch to the updated program: {error}");
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn replace_if_updated(_: &str) {}
+
 const PROTOCOLS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
 pub struct McpServer {
@@ -43,19 +74,52 @@ impl McpServer {
 
     /// Answers one JSON-RPC message per line until stdin closes.
     pub fn run(&self) -> io::Result<()> {
-        let stdin = io::stdin();
         let mut stdout = io::stdout().lock();
-        for line in stdin.lock().lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(reply) = self.handle(&line) {
+        let mut reply = |request: &str| -> io::Result<()> {
+            if let Some(reply) = self.handle(request) {
                 writeln!(stdout, "{reply}")?;
                 stdout.flush()?;
             }
+            Ok(())
+        };
+        // The request the program this one replaced had received, handed over with the switch.
+        if let Ok(request) = std::env::var(HANDED_OVER) {
+            reply(&request)?;
         }
-        Ok(())
+        #[cfg(unix)]
+        {
+            use std::os::fd::FromRawFd;
+            // Its own buffer over the agent's pipe, rather than stdin's, to know whether more requests already wait.
+            // SAFETY: descriptor 0 is the agent's pipe, open for as long as this process runs, and used only here.
+            let pipe: &'static std::fs::File = Box::leak(Box::new(unsafe { std::fs::File::from_raw_fd(0) }));
+            let mut input = io::BufReader::new(pipe);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if input.read_line(&mut line)? == 0 {
+                    return Ok(());
+                }
+                let request = line.trim_end_matches(['\r', '\n']);
+                if request.trim().is_empty() {
+                    continue;
+                }
+                // Nothing else waits, so the updated program can take over from here, starting with this request.
+                if input.buffer().is_empty() {
+                    replace_if_updated(request);
+                }
+                reply(request)?;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            for line in io::stdin().lock().lines() {
+                let line = line?;
+                if !line.trim().is_empty() {
+                    reply(&line)?;
+                }
+            }
+            Ok(())
+        }
     }
 
     /// The reply to one message, or None for a notification.
