@@ -1,13 +1,9 @@
 New in this version:
 
-- **Issues tab:** next to Mine and To review, the open issues assigned to you, from Jira Cloud, GitHub and GitLab, the most
-  recently updated first. Connect Jira in Settings, under Accounts, with your site, email and an Atlassian API token. In the
-  new Issues section of Settings you can turn the tab off, get notified when an issue is assigned to you, and limit Jira to
-  some projects.
-- **Filter at the top:** type to show only matching pull requests and issues, by title, repo, number, author, branch or
-  status. Esc clears it.
-- **Add PR/MR:** the button next to the filter opens the field to paste links and choose a group. Ctrl+V with links still
-  adds them from anywhere in the window.
+- **Only open Jira issues:** issues that are resolved, or in a finished status your Jira workflow doesn't count as done
+  (such as Completed), no longer show. Settings, under Issues, has Hide these Jira statuses to adjust the list.
+- **Easier to connect Jira:** the Issues tab shows even before Jira is connected, with a Connect Jira button. A wrong site
+  name now says that the site doesn't exist, and how to find the right address.
 
 **Linux:** download the `.deb` (Ubuntu 24.04 and later, Debian 13 and later) or the `.rpm` (Fedora 40 and later), then
 install it with `sudo apt install ./pr2bar_*_amd64.deb` or `sudo dnf install ./pr2bar-*.x86_64.rpm`, and open pr2bar
