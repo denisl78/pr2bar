@@ -568,7 +568,7 @@ function updateParts(u) {
   return [h("span", {}, u.problem || `Version ${u.version} is available.`),
     u.problem && h("button", { class: "link", onclick: () => send("openUpdateLog") }, "Open log"),
     !u.problem && h("button", { class: "link", onclick: () => send("openRelease") }, "What's new"),
-    h("button", { class: "link", onclick: () => send(u.installable ? "installUpdate" : "openRelease") }, u.problem ? "Try again" : u.installable ? "Update" : "Download")].filter(Boolean);
+    h("button", { class: "link", onclick: () => send(u.installable ? "installUpdate" : "downloadUpdate") }, u.problem ? "Try again" : u.installable ? "Update" : "Download")].filter(Boolean);
 }
 function updateNote() {
   $("unote").hidden = !model.update;
