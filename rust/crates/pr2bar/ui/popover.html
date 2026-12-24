@@ -191,6 +191,7 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
     <div class="note" id="found" hidden></div>
     <div class="note" id="note" hidden></div>
     <div class="note" id="unote" hidden></div>
+    <div class="note" id="anote" hidden></div>
   </div>
   <div id="scroll"><div id="list"></div></div>
 </div>
@@ -573,6 +574,10 @@ function updateParts(u) {
 function updateNote() {
   $("unote").hidden = !model.update;
   if (model.update) $("unote").replaceChildren(...updateParts(model.update));
+  // Agents that still run the pr2bar from before an update.
+  const a = model.outdatedAgents;
+  $("anote").hidden = !a;
+  if (a) $("anote").replaceChildren(h("span", {}, `${a.count === 1 ? "1 agent session still uses" : `${a.count} agent sessions still use`} the previous pr2bar: ${a.names}. Restart ${a.count === 1 ? "it" : "them"} to use version ${model.version}.`));
 }
 function footer() {
   const merged = model.prs.filter(p => statusOf(p) === "merged").length;

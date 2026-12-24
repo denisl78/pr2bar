@@ -88,7 +88,15 @@ impl McpServer {
                 let args = params["arguments"].as_object().cloned().unwrap_or_default();
                 match self.call(name, &args) {
                     None => error(-32602, format!("Unknown tool: {name}")),
-                    Some(Ok(result)) => ok(text_result(&result)),
+                    Some(Ok(mut result)) => {
+                        // A server from before an update: say so, so that the agent can tell the user.
+                        if crate::outdated::this_one_is_outdated() {
+                            if let Some(out) = result.as_object_mut() {
+                                out.insert("restart_needed".into(), "pr2bar was updated after this session started. Restart this session to use the new version; until then, changes made here may leave out what the new version keeps.".into());
+                            }
+                        }
+                        ok(text_result(&result))
+                    }
                     Some(Err(ToolError::Message(m))) => ok(json!({"content": [{"type": "text", "text": m}], "isError": true})),
                     Some(Err(ToolError::Io(e))) => ok(json!({
                         "content": [{"type": "text", "text": format!("Could not read or save the list: {e}")}], "isError": true
