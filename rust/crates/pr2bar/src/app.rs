@@ -30,6 +30,8 @@ use tauri_plugin_opener::OpenerExt as _;
 const WIDTH: f64 = 390.0;
 const INSTRUCTIONS: &str = include_str!("../agent-instructions.md");
 const LATER: &str = "This isn't on Linux yet.";
+/// Set when pr2bar restarts itself after an update, so that it opens its window.
+const RESTARTED: &str = "PR2BAR_RESTARTED";
 const MAIN_HOSTS: [&str; 3] = ["bitbucket.org", "github.com", "gitlab.com"];
 
 struct Shared {
@@ -124,6 +126,8 @@ struct Ui {
     restart_agents: BTreeSet<String>,
     /// Agents whose MCP server still runs a pr2bar from before an update, as said in the note: "Claude Code (2)".
     outdated_agents: Option<(usize, String)>,
+    /// The version installed over this running one, once the package was updated.
+    installed_version: Option<String>,
     next_outdated_check: f64,
     /// A newer version, once one is found.
     release: Option<pr2bar_core::updates::Release>,
@@ -188,7 +192,9 @@ pub fn run(mut store: Store) -> ExitCode {
             tick_every_10_seconds(handle.clone());
             list_changed(handle);
             // A first start: show where to paste links.
-            if state(handle).prs.is_empty() {
+            // A first start shows where to paste links; a restart after an update shows that it came back.
+            let restarted = std::env::var_os(RESTARTED).is_some();
+            if state(handle).prs.is_empty() || restarted {
                 let handle = handle.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(800));
@@ -694,7 +700,9 @@ fn push(app: &AppHandle) {
     };
     let p = prefs(&shared);
     let outdated = ui(&shared).outdated_agents.as_ref().map(|(count, names)| json!({"count": count, "names": names}));
-    let update = ui(&shared).release.as_ref().map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null}));
+    let installed = ui(&shared).installed_version.clone();
+    // Once the new version is installed, only restarting is left: the note about it replaces the one about the release.
+    let update = ui(&shared).release.as_ref().filter(|_| installed.is_none()).map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null}));
     let (found, reviews, repos, problems) = {
         let d = discovery(&shared);
         (if p.find_mine { d.new_ones() } else { vec![] }, d.reviews(), d.saved.repos.clone(), d.problems.clone())
@@ -703,7 +711,7 @@ fn push(app: &AppHandle) {
         "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": refreshing,
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
-        "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated,
+        "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
         "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged},
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
     });
@@ -767,6 +775,7 @@ fn message(app: AppHandle, body: Value) {
             }
         }
         "close" => hide(&app),
+        "restartApp" => restart_into_update(&app),
         "popup" => ui(&shared(&app)).popup_open = on,
         "quit" => app.exit(0),
 
@@ -1290,6 +1299,8 @@ fn look_for_outdated_servers(app: &AppHandle) {
         return;
     }
     ui(&shared).next_outdated_check = now() + 60.0;
+    #[cfg(target_os = "linux")]
+    notice_installed_update(app);
     let current = std::env::current_exe().map(|p| p.display().to_string().trim_end_matches(" (deleted)").to_string()).unwrap_or_default();
     let found = pr2bar_core::outdated::servers(&current);
     let count: usize = found.values().sum();
@@ -1303,4 +1314,68 @@ fn look_for_outdated_servers(app: &AppHandle) {
     if changed {
         push(app);
     }
+}
+
+// Restarting after the package was updated
+
+/// The package was updated while pr2bar ran: Linux shows the running program as deleted. Asks the new one its version,
+/// through its MCP server, which opens no window.
+#[cfg(target_os = "linux")]
+fn notice_installed_update(app: &AppHandle) {
+    let shared = shared(app);
+    if ui(&shared).installed_version.is_some() || !pr2bar_core::outdated::this_one_is_outdated() {
+        return;
+    }
+    let Some(path) = updated_program() else { return };
+    let Some(version) = version_of(&path) else { return };
+    if version == app.package_info().version.to_string() {
+        return;
+    }
+    if std::env::var_os("PR2BAR_DEBUG").is_some() {
+        eprintln!("pr2bar: version {version} is installed over this one; offering to restart");
+    }
+    ui(&shared).installed_version = Some(version);
+    push(app);
+}
+
+/// Where the program that replaced this one is: the same path.
+#[cfg(target_os = "linux")]
+fn updated_program() -> Option<String> {
+    let exe = std::fs::read_link("/proc/self/exe").ok()?.to_string_lossy().into_owned();
+    let path = exe.strip_suffix(" (deleted)")?.to_string();
+    std::path::Path::new(&path).is_file().then_some(path)
+}
+
+#[cfg(target_os = "linux")]
+fn version_of(path: &str) -> Option<String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(path).arg("--mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    child.stdin.take()?.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n").ok()?;
+    // It answers, then ends when its input closes.
+    let finished = std::thread::spawn(move || child.wait_with_output());
+    let started = Instant::now();
+    while !finished.is_finished() {
+        if started.elapsed() > Duration::from_secs(10) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = finished.join().ok()?.ok()?;
+    let answer: Value = serde_json::from_slice(output.stdout.split(|b| *b == b'\n').next()?).ok()?;
+    answer["result"]["serverInfo"]["version"].as_str().map(str::to_string)
+}
+
+/// Replaces this process with the updated program. Its lock on the data folder closes with the old program, so the new
+/// one starts as usual, and it opens its window to show that it is back.
+fn restart_into_update(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let Some(path) = updated_program() else { return toast(app, "The updated pr2bar wasn't found. Quit pr2bar and open it again.", false) };
+        let error = std::process::Command::new(path).args(std::env::args_os().skip(1)).env(RESTARTED, "1").exec();
+        toast(app, &format!("Couldn't restart: {error}"), false);
+    }
+    #[cfg(not(target_os = "linux"))]
+    toast(app, "Quit pr2bar and open it again to use the new version.", false);
 }
