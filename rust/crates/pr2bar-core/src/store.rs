@@ -184,6 +184,34 @@ mod tests {
         assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     }
 
+    /// A newer pr2bar may write fields this one doesn't know. Saving the list must keep them, at every level.
+    #[test]
+    fn keeps_what_a_newer_version_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = serde_json::json!({
+            "version": 1, "future": {"a": 1},
+            "settings": {"intervalSeconds": 120, "notifications": true, "futureSetting": "x"},
+            "groups": [{"id": "g", "name": "G", "collapsed": false, "futureGroup": true}],
+            "prs": [{
+                "key": "github.com/a/b/pull/1", "url": "https://github.com/a/b/pull/1", "repo": "a/b", "number": 1,
+                "host": "github.com", "addedAt": 1.0, "futurePr": [1, 2],
+                "session": {"inOrca": false, "claudeSession": "4721a313-bd20-426e-b9c5-24ebcb598a52", "futureSession": 1},
+                "snapshot": {
+                    "title": "T", "author": "A", "sourceBranch": "s", "targetBranch": "t", "status": "ready", "summary": "S",
+                    "checks": [{"label": "L", "state": "pass", "blocking": false, "futureCheck": "y"}],
+                    "builds": {"passed": 0, "failed": 0, "running": 0}, "approvedBy": [], "changesRequestedBy": [],
+                    "fetchedAt": 2.0, "futureSnapshot": {"deep": [true]},
+                    "comments": [{"author": "C", "at": 3.0, "text": "hi", "url": "u", "futureComment": 0}]
+                }
+            }]
+        });
+        fs::write(dir.path().join("prs.json"), newer.to_string()).unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.edit(|s| { s.prs[0].number = 1; Ok::<_, io::Error>(()) }).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("prs.json")).unwrap()).unwrap();
+        assert_eq!(saved, newer, "nothing is lost");
+    }
+
     #[test]
     fn running() {
         let dir = tempfile::tempdir().unwrap();

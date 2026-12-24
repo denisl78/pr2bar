@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 fn check(label: impl Into<String>, state: CheckState, detail: Option<String>, blocking: bool) -> Check {
-    Check { label: label.into(), state, detail, blocking }
+    Check { extra: Default::default(), label: label.into(), state, detail, blocking }
 }
 
 fn s(v: &Value) -> Option<&str> {
@@ -93,7 +93,7 @@ pub fn cloud(pr: &Value, mergeability: Option<&Value>, builds: Builds) -> Snapsh
             no_permission,
         ),
     };
-    Snapshot {
+    Snapshot { extra: Default::default(),
         title: text(&pr["title"], "Untitled"),
         author: text(&pr["author"]["display_name"], ""),
         source_branch: text(&pr["source"]["branch"]["name"], "?"),
@@ -224,7 +224,7 @@ pub fn server(pr: &Value, merge: Option<&Value>, builds: Builds) -> Snapshot {
             open(&checks, pr["draft"].as_bool().unwrap_or(false), conflict, false, known, false)
         }
     };
-    Snapshot {
+    Snapshot { extra: Default::default(),
         title: text(&pr["title"], "Untitled"),
         author: text(&pr["author"]["user"]["displayName"], ""),
         source_branch: text(&pr["fromRef"]["displayId"], "?"),
@@ -367,7 +367,7 @@ pub fn github(repo: &Value, nodes: &[Value], checks_hidden: bool) -> Snapshot {
     };
     let tally = |state: CheckState| runs.iter().filter(|r| r.state == state).count() as u32;
     let builds = Builds { passed: tally(CheckState::Pass), failed: tally(CheckState::Fail), running: tally(CheckState::Pending) };
-    Snapshot {
+    Snapshot { extra: Default::default(),
         title: text(&pr["title"], "Untitled"),
         author: person(&pr["author"]),
         source_branch: text(&pr["headRefName"], "?"),
@@ -573,7 +573,7 @@ pub fn gitlab(mr: &Value, approvals: Option<&Value>, reviewers: Option<&Value>) 
         "locked" => (Status::Running, "Being merged".into()),
         _ => open(&checks, draft, conflict, false, !git_unknown, no_permission),
     };
-    Snapshot {
+    Snapshot { extra: Default::default(),
         title: text(&mr["title"], "Untitled"),
         author: text(&mr["author"]["name"], ""),
         source_branch: text(&mr["source_branch"], "?"),
