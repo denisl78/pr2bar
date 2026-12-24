@@ -1,7 +1,6 @@
 # The dnf and apt repository
 
 Every `v*` tag can also publish the packages to `https://denisl78.github.io/pr2bar/`, where `dnf` and `apt` find updates.
-Ubuntu 22.04 has its own packages, in `deb-ubuntu22.04` instead of `deb`.
 The `linux-repo` job in `.github/workflows/build.yml` does it, with `packaging/make-repo.sh`. It is off until these steps
 are done, once. They need the `gh` command, logged in.
 

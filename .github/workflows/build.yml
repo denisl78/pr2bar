@@ -66,18 +66,16 @@ jobs:
         run: cargo test --locked
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
-      - name: Make the .deb and .rpm packages
+      - name: Make the .rpm package
         working-directory: rust/crates/pr2bar
-        run: cargo tauri build --bundles deb,rpm
+        run: cargo tauri build --bundles rpm
       - uses: actions/upload-artifact@v7
         with:
-          name: pr2bar-linux
-          path: |
-            rust/target/release/bundle/deb/*.deb
-            rust/target/release/bundle/rpm/*.rpm
+          name: pr2bar-rpm
+          path: rust/target/release/bundle/rpm/*.rpm
 
-  ubuntu-22-04:
-    # A package of its own: a program built on Fedora needs a newer glibc than Ubuntu 22.04 has.
+  deb:
+    # On the oldest system it supports: a program needs at least the glibc it was built with, and runs with newer ones.
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
@@ -112,25 +110,33 @@ jobs:
       - name: Make the .deb package
         working-directory: rust/crates/pr2bar
         run: cargo tauri build --bundles deb
-      - name: Make it the one for Ubuntu 22.04
-        run: bash ../packaging/ubuntu-22.04-deb.sh target/release/bundle/deb/*.deb ../packages
+      - name: Check that the package asks for the glibc it needs
+        run: |
+          needs=$(objdump -T target/release/pr2bar | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -V | tail -1)
+          asks=$(dpkg-deb -f target/release/bundle/deb/*.deb Depends | grep -oP 'libc6 \(>= \K[0-9.]+')
+          echo "needs $needs, asks for $asks"
+          test -n "$needs" && dpkg --compare-versions "$needs" le "$asks"
       - uses: actions/upload-artifact@v7
         with:
-          name: pr2bar-ubuntu22.04
-          path: packages/*.deb
+          name: pr2bar-deb
+          path: rust/target/release/bundle/deb/*.deb
 
-  ubuntu-22-04-try:
-    # On a system without the build's libraries, so that a missing dependency shows.
-    needs: ubuntu-22-04
-    if: ${{ !cancelled() && needs.ubuntu-22-04.result == 'success' }}
+  deb-try:
+    # On systems without the build's libraries, so that a missing dependency shows.
+    needs: deb
+    if: ${{ !cancelled() && needs.deb.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04", "debian:12", "debian:13"]
     runs-on: ubuntu-latest
-    container: ubuntu:22.04
+    container: ${{ matrix.system }}
     permissions:
       contents: read
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: pr2bar-ubuntu22.04
+          name: pr2bar-deb
           path: packages
       - name: Install the package and start it
         env:
@@ -145,7 +151,7 @@ jobs:
   linux-release:
     # Apart from the build, so that only this short job, which runs no outside code, can write to the repository.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, ubuntu-22-04-try]
+    needs: [linux, deb-try]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -155,19 +161,16 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: pr2bar-linux
+          pattern: pr2bar-*
+          merge-multiple: true
           path: packages
-      - uses: actions/download-artifact@v8
-        with:
-          name: pr2bar-ubuntu22.04
-          path: packages/deb
       - name: Attach the packages to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
-          gh release upload "$GITHUB_REF_NAME" packages/deb/*.deb packages/rpm/*.rpm --clobber
+          gh release upload "$GITHUB_REF_NAME" packages/*.deb packages/*.rpm --clobber
 
   linux-repo:
     # The dnf and apt repository, on GitHub Pages. Off until docs/package-repository.md is followed.

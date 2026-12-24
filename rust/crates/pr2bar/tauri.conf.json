@@ -18,6 +18,7 @@
     "linux": {
       "deb": {
         "section": "devel",
+        "depends": ["libc6 (>= 2.35)"],
         "recommends": ["gnome-keyring"]
       },
       "rpm": {

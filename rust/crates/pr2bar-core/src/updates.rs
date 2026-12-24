@@ -14,20 +14,10 @@ pub struct Release {
     pub tag: String,
     /// The packages attached to the release, if any.
     pub deb: Option<String>,
-    /// For Ubuntu 22.04, whose glibc is too old for the other one.
-    pub deb_ubuntu_22_04: Option<String>,
     pub rpm: Option<String>,
 }
 
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v[0-9]+\.[0-9]+\.[0-9]+$").unwrap());
-
-/// How the name of the package for Ubuntu 22.04 ends. See packaging/ubuntu-22.04-deb.sh.
-const UBUNTU_22_04: &str = "_ubuntu22.04_amd64.deb";
-
-/// Whether /etc/os-release is Ubuntu 22.04's, or of a system made from it, such as Linux Mint 21.
-fn is_ubuntu_22_04(os_release: &str) -> bool {
-    os_release.lines().any(|line| line.trim().replace('"', "") == "UBUNTU_CODENAME=jammy")
-}
 
 fn numbers(version: &str) -> Vec<u64> {
     version.split('.').map(|n| n.parse().unwrap_or(0)).collect()
@@ -36,7 +26,7 @@ fn numbers(version: &str) -> Vec<u64> {
 impl Release {
     /// Only tags like v1.2.3.
     pub fn new(tag: &str) -> Option<Release> {
-        TAG.is_match(tag).then(|| Release { tag: tag.into(), deb: None, deb_ubuntu_22_04: None, rpm: None })
+        TAG.is_match(tag).then(|| Release { tag: tag.into(), deb: None, rpm: None })
     }
 
     /// "2.3.0"
@@ -58,16 +48,15 @@ impl Release {
             return None;
         }
         let mut release = Release::new(json["tag_name"].as_str()?)?;
-        let asset = |fits: &dyn Fn(&str) -> bool| {
+        let asset = |ending: &str| {
             json["assets"].as_array()?.iter().find_map(|a| {
                 let name = a["name"].as_str()?;
                 let url = a["browser_download_url"].as_str()?;
-                (fits(name) && url.starts_with("https://github.com/")).then(|| url.to_string())
+                (name.ends_with(ending) && url.starts_with("https://github.com/")).then(|| url.to_string())
             })
         };
-        release.deb = asset(&|name| name.ends_with(".deb") && !name.ends_with(UBUNTU_22_04));
-        release.deb_ubuntu_22_04 = asset(&|name| name.ends_with(UBUNTU_22_04));
-        release.rpm = asset(&|name| name.ends_with(".rpm"));
+        release.deb = asset(".deb");
+        release.rpm = asset(".rpm");
         Some(release)
     }
 
@@ -92,9 +81,6 @@ impl Release {
     /// The package for this computer: the .deb where dpkg is, the .rpm where rpm is.
     pub fn package_for_this_system(&self) -> Option<&str> {
         let has = |tool: &str| ["/usr/bin/", "/bin/"].iter().any(|dir| std::path::Path::new(&format!("{dir}{tool}")).exists());
-        if is_ubuntu_22_04(&std::fs::read_to_string("/etc/os-release").unwrap_or_default()) {
-            return self.deb_ubuntu_22_04.as_deref();
-        }
         if has("dpkg") && self.deb.is_some() {
             return self.deb.as_deref();
         }
@@ -125,24 +111,14 @@ mod tests {
     }
 
     #[test]
-    fn knows_ubuntu_22_04() {
-        assert!(is_ubuntu_22_04("ID=ubuntu\nVERSION_ID=\"22.04\"\nUBUNTU_CODENAME=jammy\n"));
-        assert!(is_ubuntu_22_04("ID=linuxmint\nVERSION_ID=\"21.3\"\nUBUNTU_CODENAME=jammy"));
-        assert!(!is_ubuntu_22_04("ID=ubuntu\nVERSION_ID=\"24.04\"\nUBUNTU_CODENAME=noble\n"));
-        assert!(!is_ubuntu_22_04("ID=fedora\nVERSION_ID=43\n"));
-    }
-
-    #[test]
     fn reads_github() {
         let release = Release::from_json(&json!({"tag_name": "v2.3.0", "draft": false, "prerelease": false, "assets": [
             {"name": "pr2bar-2.3.0-1.x86_64.rpm", "browser_download_url": "https://github.com/denisl78/pr2bar/releases/download/v2.3.0/pr2bar-2.3.0-1.x86_64.rpm"},
-            {"name": "pr2bar_2.3.0_ubuntu22.04_amd64.deb", "browser_download_url": "https://github.com/denisl78/pr2bar/releases/download/v2.3.0/pr2bar_2.3.0_ubuntu22.04_amd64.deb"},
             {"name": "pr2bar_2.3.0_amd64.deb", "browser_download_url": "https://github.com/denisl78/pr2bar/releases/download/v2.3.0/pr2bar_2.3.0_amd64.deb"},
             {"name": "evil.deb", "browser_download_url": "https://evil.example/x.deb"}]}))
         .unwrap();
         assert_eq!(release.version(), "2.3.0");
-        assert!(release.deb.unwrap().ends_with("pr2bar_2.3.0_amd64.deb"), "not the one for Ubuntu 22.04, and only from GitHub");
-        assert!(release.deb_ubuntu_22_04.unwrap().ends_with("pr2bar_2.3.0_ubuntu22.04_amd64.deb"));
+        assert!(release.deb.unwrap().ends_with("pr2bar_2.3.0_amd64.deb"), "the first .deb, and only from GitHub");
         assert!(release.rpm.unwrap().ends_with(".x86_64.rpm"));
         assert_eq!(Release::new("v2.3.0").unwrap().page(), "https://github.com/denisl78/pr2bar/releases/tag/v2.3.0");
         assert_eq!(Release::from_json(&json!({"tag_name": "v9.0.0", "prerelease": true})), None, "pre-releases don't count");
