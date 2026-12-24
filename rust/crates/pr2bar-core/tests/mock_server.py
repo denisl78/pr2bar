@@ -50,4 +50,7 @@ class H(BaseHTTPRequestHandler):
         if isinstance(r, dict) and "_code" in r: return self.out(r["_code"], {}, r.get("_headers", {}))
         R["got " + p] = R.get("got " + p, 0) + 1
         self.out(200, r, {"X-AUSERNAME": "me%40corp"} if p.startswith("/rest/") else {})
-ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+server = ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+# Port 0 lets the system choose: the port is then printed, so that no other test can take it in between.
+print(server.server_address[1], flush=True)
+server.serve_forever()

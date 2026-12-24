@@ -538,7 +538,8 @@ const hasReviews = () => !!model.find?.reviews && model.connections.some(c => c.
 const scopeLink = x => h("button", { class: "link", onclick: () => { editing[x.host] = true; showSettings(); } }, "Update token");
 const daysSince = t => { const a = new Date(t * 1000), b = new Date(); a.setHours(0, 0, 0, 0); b.setHours(0, 0, 0, 0); return Math.max(0, Math.round((b - a) / 864e5)); };
 function showTab(name) { tab = name; asking = null; $("scroll").scrollTop = 0; render(); }
-const hasIssues = () => !!model.find?.issues && (!!model.jira || model.connections.some(c => c.connected && c.service !== "bitbucket"));
+// Shown whenever it's on: with nothing connected yet, it says how to connect Jira.
+const hasIssues = () => !!model.find?.issues;
 function renderTabs(split) {
   const waiting = (model.reviews || []).filter(r => !r.changesAsked).length, focused = $("tabs").contains(document.activeElement);
   const talk = model.prs.reduce((n, p) => n + unreadOf(p).length, 0);
@@ -602,13 +603,18 @@ function issueRow(i) {
       h("div", { class: "sub" }, h("span", { class: "num" }, i.id), h("span", { class: "repo" }, where),
         h("span", { class: "why" }, i.status || ""), i.updated && h("span", { class: "when", title: whenLong(i.updated) }, when(i.updated))))));
 }
+// Settings, with the Jira form open.
+function connectJira() { editing.jira = true; showSettings(); document.querySelector('[data-host="jira"] input')?.focus(); }
 function issueList() {
   const out = (model.issueProblems || []).map(x => h("div", { class: "note", style: "margin:2px 10px 8px" }, h("span", {}, `${x.text}. Showing what was found before.`)));
   const issues = (model.issues || []).filter(issueFits);
   if (issues.length) out.push(h("div", { class: "group loose" }, issues.map(issueRow)));
   else if (query) out.push(noMatch());
+  else if (!model.jira && !model.connections.some(c => c.connected && c.service !== "bitbucket")) out.push(h("div", { class: "empty" },
+    h("b", {}, "Connect Jira"), "To see the Jira issues assigned to you, connect your Jira site.",
+    h("button", { class: "btn go", style: "margin-top:10px", onclick: connectJira }, "Connect Jira")));
   else out.push(h("div", { class: "empty" }, h("b", {}, "No open issues assigned to you"),
-    !model.jira && h("span", {}, "To see Jira issues too, ", h("button", { class: "link", onclick: showSettings }, "connect Jira"), ".")));
+    !model.jira && h("span", {}, "To see Jira issues too, ", h("button", { class: "link", onclick: connectJira }, "connect Jira"), ".")));
   return out;
 }
 function updateParts(u) {
@@ -832,11 +838,15 @@ function issueSettings() {
   const flip = (label, name, key) => h("label", { class: "opt" }, h("span", {}, label), h("input", { type: "checkbox", checked: !!f[key], onchange: e => send("setFind", { name, on: e.target.checked }) }));
   const projects = h("input", { class: "in", style: "margin:6px 0 0", placeholder: "All projects", "aria-label": "Only these Jira projects", value: f.jiraProjects || "",
     onchange: () => send("setJiraProjects", { text: projects.value }), onkeydown: e => { if (e.key === "Enter") projects.blur(); } });
+  const hiddenField = h("input", { class: "in", style: "margin:6px 0 0", placeholder: "None", "aria-label": "Hide these Jira statuses", value: f.jiraHidden ?? "",
+    onchange: () => send("setJiraHidden", { text: hiddenField.value }), onkeydown: e => { if (e.key === "Enter") hiddenField.blur(); } });
   return h("div", { class: "sec" }, h("h2", {}, "Issues"),
     h("p", {}, "Open issues assigned to you, from Jira, GitHub and GitLab, in their own tab."),
     flip("Show issues assigned to me", "issues", "issues"),
     f.issues && flip("Notify me when an issue is assigned to me", "issueNotify", "issueNotify"),
-    f.issues && model.jira && h("label", { class: "opt", style: "display:block" }, h("span", {}, "Only these Jira projects, such as PROJ, OPS"), projects));
+    f.issues && model.jira && h("label", { class: "opt", style: "display:block" }, h("span", {}, "Only these Jira projects, such as PROJ, OPS"), projects),
+    f.issues && model.jira && h("label", { class: "opt", style: "display:block", title: "For finished statuses that your Jira workflow doesn't count as done" },
+      h("span", {}, "Hide these Jira statuses"), hiddenField));
 }
 function findSettings() {
   const f = model.find || {}, flip = (label, name, key) => h("label", { class: "opt" }, h("span", {}, label), h("input", { type: "checkbox", checked: !!f[key], onchange: e => send("setFind", { name, on: e.target.checked }) }));

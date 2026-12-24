@@ -196,6 +196,11 @@ impl Client {
         if cred.email.is_empty() { request.bearer_auth(&cred.token) } else { request.basic_auth(&cred.email, Some(&cred.token)) }
     }
 
+    /// The status of an anonymous read, or None if it couldn't be asked. No token is sent.
+    pub(crate) fn status_of(&self, url: &str) -> Option<u16> {
+        self.reads.get(url).send().ok().map(|r| r.status().as_u16())
+    }
+
     pub(crate) fn write(&self) -> &Http {
         &self.writes
     }
