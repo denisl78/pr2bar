@@ -14,6 +14,7 @@ pub mod json;
 pub mod link;
 pub mod mcp;
 pub mod models;
+pub mod outdated;
 pub mod refresher;
 pub mod session;
 pub mod status;

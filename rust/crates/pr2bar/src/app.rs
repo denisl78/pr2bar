@@ -122,6 +122,9 @@ struct Ui {
     busy_agents: BTreeSet<String>,
     /// Set up since the app started, so not loaded there yet.
     restart_agents: BTreeSet<String>,
+    /// Agents whose MCP server still runs a pr2bar from before an update, as said in the note: "Claude Code (2)".
+    outdated_agents: Option<(usize, String)>,
+    next_outdated_check: f64,
     /// A newer version, once one is found.
     release: Option<pr2bar_core::updates::Release>,
     next_update_check: f64,
@@ -473,6 +476,7 @@ fn tick_every_10_seconds(app: AppHandle) {
                 let ui = ui(&shared);
                 (now() >= ui.next_refresh, now() >= ui.next_find, updates && now() >= ui.next_update_check)
             };
+            look_for_outdated_servers(&app);
             if update_due {
                 look_for_update(&app, false);
             }
@@ -687,6 +691,7 @@ fn push(app: &AppHandle) {
         (ui.refreshing, ui.agents.clone(), ui.busy_agents.clone(), ui.restart_agents.clone())
     };
     let p = prefs(&shared);
+    let outdated = ui(&shared).outdated_agents.as_ref().map(|(count, names)| json!({"count": count, "names": names}));
     let update = ui(&shared).release.as_ref().map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null}));
     let (found, reviews, repos, problems) = {
         let d = discovery(&shared);
@@ -696,7 +701,7 @@ fn push(app: &AppHandle) {
         "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": refreshing,
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
-        "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates,
+        "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated,
         "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged},
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
     });
@@ -1269,4 +1274,29 @@ fn look_for_update(app: &AppHandle, asked: bool) {
             toast(&app, &text, false);
         }
     });
+}
+
+// Agents still on a pr2bar from before an update
+
+/// Once a minute: MCP servers that agents started before pr2bar was updated. They run the old program until their
+/// session restarts, and can't keep what the new version saves.
+fn look_for_outdated_servers(app: &AppHandle) {
+    let shared = shared(app);
+    if now() < ui(&shared).next_outdated_check {
+        return;
+    }
+    ui(&shared).next_outdated_check = now() + 60.0;
+    let current = std::env::current_exe().map(|p| p.display().to_string().trim_end_matches(" (deleted)").to_string()).unwrap_or_default();
+    let found = pr2bar_core::outdated::servers(&current);
+    let count: usize = found.values().sum();
+    let note = (count > 0).then(|| (count, pr2bar_core::outdated::describe(&found)));
+    let changed = {
+        let mut ui = ui(&shared);
+        let changed = ui.outdated_agents != note;
+        ui.outdated_agents = note;
+        changed
+    };
+    if changed {
+        push(app);
+    }
 }
