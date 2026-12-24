@@ -68,7 +68,7 @@ impl Refresher {
             .read()?
             .prs
             .into_iter()
-            .filter(|p| if only_new { p.snapshot.is_none() && p.error.is_none() } else { !p.is_settled() })
+            .filter(|p| if only_new { p.snapshot.is_none() && p.error.is_none() } else { !p.is_settled() || needs_date(p) })
             .collect();
         // The ones that waited longest first, so that a server's limit never leaves the same ones out every time.
         let mut targets = targets;
@@ -155,6 +155,13 @@ impl Refresher {
             let waited: HashSet<String> = state.prs.iter().filter(|p| state.blocker(p).is_some()).map(|p| p.key.clone()).collect();
             for pr in state.prs.iter_mut() {
                 let Some(result) = results.remove(&pr.key) else { continue };
+                // A merged or closed one, checked once for its date: nothing else about it changes.
+                if pr.is_settled() {
+                    if let Some(snapshot) = pr.snapshot.as_mut() {
+                        snapshot.updated_at = result.ok().and_then(|new| new.updated_at).or(Some(snapshot.fetched_at));
+                    }
+                    continue;
+                }
                 // A merge finished while this check was under way: its answer is newer.
                 if pr.snapshot.as_ref().is_some_and(|s| s.fetched_at > started) {
                     continue;
@@ -315,4 +322,9 @@ fn group_done(state: &AppState, pr: &TrackedPr) -> Option<String> {
     let members: Vec<&TrackedPr> = state.prs.iter().filter(|p| p.group_id.as_ref() == Some(id)).collect();
     (members.len() > 1 && members.iter().all(|p| p.status() == Some(Status::Merged)))
         .then(|| format!("All {} in {} are merged", members.len(), group.name))
+}
+
+/// A merged or closed one that was last checked before pr2bar kept dates: checked once more, for its date.
+fn needs_date(pr: &TrackedPr) -> bool {
+    pr.error.is_none() && pr.snapshot.as_ref().is_some_and(|s| s.updated_at.is_none())
 }
