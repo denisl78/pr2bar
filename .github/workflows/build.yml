@@ -66,20 +66,92 @@ jobs:
         run: cargo test --locked
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
-      - name: Make the .deb and .rpm packages
+      - name: Make the .rpm package
         working-directory: rust/crates/pr2bar
-        run: cargo tauri build --bundles deb,rpm
+        run: cargo tauri build --bundles rpm
       - uses: actions/upload-artifact@v7
         with:
-          name: pr2bar-linux
-          path: |
-            rust/target/release/bundle/deb/*.deb
-            rust/target/release/bundle/rpm/*.rpm
+          name: pr2bar-rpm
+          path: rust/target/release/bundle/rpm/*.rpm
+
+  deb:
+    # On the oldest system it supports: a program needs at least the glibc it was built with, and runs with newer ones.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Install Rust and the libraries
+        working-directory: /
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends build-essential ca-certificates curl file git pkg-config python3 \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev
+          curl -fsSL https://sh.rustup.rs -o rustup.sh
+          sh rustup.sh -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Test
+        run: cargo test --locked
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Make the .deb package
+        working-directory: rust/crates/pr2bar
+        run: cargo tauri build --bundles deb
+      - name: Check that the package asks for the glibc it needs
+        run: |
+          needs=$(objdump -T target/release/pr2bar | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -V | tail -1)
+          asks=$(dpkg-deb -f target/release/bundle/deb/*.deb Depends | grep -oP 'libc6 \(>= \K[0-9.]+')
+          echo "needs $needs, asks for $asks"
+          test -n "$needs" && dpkg --compare-versions "$needs" le "$asks"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pr2bar-deb
+          path: rust/target/release/bundle/deb/*.deb
+
+  deb-try:
+    # On systems without the build's libraries, so that a missing dependency shows.
+    needs: deb
+    if: ${{ !cancelled() && needs.deb.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04", "debian:12", "debian:13"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.system }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pr2bar-deb
+          path: packages
+      - name: Install the package and start it
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ./packages/*.deb
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' |
+            timeout 20 pr2bar --mcp | tee answer
+          grep -q '"serverInfo"' answer
 
   linux-release:
     # Apart from the build, so that only this short job, which runs no outside code, can write to the repository.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: linux
+    needs: [linux, deb-try]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -89,7 +161,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: pr2bar-linux
+          pattern: pr2bar-*
+          merge-multiple: true
           path: packages
       - name: Attach the packages to the release
         env:
@@ -97,7 +170,7 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
-          gh release upload "$GITHUB_REF_NAME" packages/deb/*.deb packages/rpm/*.rpm --clobber
+          gh release upload "$GITHUB_REF_NAME" packages/*.deb packages/*.rpm --clobber
 
   linux-repo:
     # The dnf and apt repository, on GitHub Pages. Off until docs/package-repository.md is followed.

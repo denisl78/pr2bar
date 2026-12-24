@@ -16,10 +16,10 @@ with MATE, Xfce, KDE or GNOME. pr2bar uses GTK 3, which every one of these has, 
 
 ### From a package
 
-The packages need Ubuntu 24.04, Debian 13 or Fedora 40, or later. On Ubuntu 22.04 and Debian 12, build from source.
+The packages need Ubuntu 22.04, Debian 12 or Fedora 40, or later. Up to 2.4.2, the `.deb` needs Ubuntu 24.04 or Debian 13.
 
 Download the `.deb` or `.rpm` from [Releases](https://github.com/denisl78/pr2bar/releases), or from the latest
-[build](https://github.com/denisl78/pr2bar/actions) (pr2bar-linux), then:
+[build](https://github.com/denisl78/pr2bar/actions) (pr2bar-deb or pr2bar-rpm), then:
 
     # Ubuntu, Debian
     sudo apt install ./pr2bar_*_amd64.deb
