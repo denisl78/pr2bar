@@ -1,8 +1,13 @@
 New in this version:
 
-- **Restart from the window after updating** (Linux): when a newer pr2bar is installed while the old one runs, a note says
-  so within a minute, with a Restart button. pr2bar then switches to the new version and opens its window. This shows from
-  the next update after this one.
+- **Issues tab:** next to Mine and To review, the open issues assigned to you, from Jira Cloud, GitHub and GitLab, the most
+  recently updated first. Connect Jira in Settings, under Accounts, with your site, email and an Atlassian API token. In the
+  new Issues section of Settings you can turn the tab off, get notified when an issue is assigned to you, and limit Jira to
+  some projects.
+- **Filter at the top:** type to show only matching pull requests and issues, by title, repo, number, author, branch or
+  status. Esc clears it.
+- **Add PR/MR:** the button next to the filter opens the field to paste links and choose a group. Ctrl+V with links still
+  adds them from anywhere in the window.
 
 **Linux:** download the `.deb` (Ubuntu 24.04 and later, Debian 13 and later) or the `.rpm` (Fedora 40 and later), then
 install it with `sudo apt install ./pr2bar_*_amd64.deb` or `sudo dnf install ./pr2bar-*.x86_64.rpm`, and open pr2bar
