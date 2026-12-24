@@ -61,11 +61,13 @@ struct Prefs {
     /// Take merged ones out of the list.
     clean_merged: bool,
     scope_note_off: bool,
+    /// How pull requests are ordered in a group: "status", or "recent" for the most recently changed first.
+    order: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into() }
     }
 }
 
@@ -96,6 +98,8 @@ struct Ui {
     hidden_at: Option<Instant>,
     /// Since it was last shown. A window opened from another process may get the focus late or not at all.
     had_focus: bool,
+    /// A dropdown in the page is open. GTK shows it as a window of its own, which takes the focus.
+    popup_open: bool,
     undo: Removed,
     ready_item: Option<MenuItem<Wry>>,
     /// The icon without a number, as RGBA, and its width.
@@ -208,10 +212,30 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .build()?;
     let handle = app.clone();
     window.on_window_event(move |event| match event {
-        WindowEvent::Focused(true) => ui(&shared(&handle)).had_focus = true,
+        WindowEvent::Focused(true) => {
+            let shared = shared(&handle);
+            let mut ui = ui(&shared);
+            ui.had_focus = true;
+            ui.popup_open = false; // the focus is back, so any dropdown has closed
+        }
         // Like the macOS popover: it goes away when you click elsewhere. Only once it had the focus,
         // so that a window manager that hands the focus over late doesn't close it right away.
-        WindowEvent::Focused(false) if ui(&shared(&handle)).had_focus => hide(&handle),
+        // Not while one of its own dropdowns has the focus. The page says so a moment after the click,
+        // so the decision waits that moment.
+        WindowEvent::Focused(false) if ui(&shared(&handle)).had_focus => {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let main = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let popup = ui(&shared(&main)).popup_open;
+                    let focused = main.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
+                    if !popup && !focused {
+                        hide(&main);
+                    }
+                });
+            });
+        }
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             hide(&handle);
@@ -664,7 +688,7 @@ fn push(app: &AppHandle) {
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": null, "checkForUpdates": false,
         "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged},
-        "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off,
+        "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
     });
     run_js(app, &format!("app.update({model})"));
 }
@@ -724,6 +748,7 @@ fn message(app: AppHandle, body: Value) {
             }
         }
         "close" => hide(&app),
+        "popup" => ui(&shared(&app)).popup_open = on,
         "quit" => app.exit(0),
 
         "add" => {
@@ -937,6 +962,19 @@ fn message(app: AppHandle, body: Value) {
             discovery(&shared(&app)).remove_repo(&id);
             push(&app);
             find(&app);
+        }
+        "setOrder" => {
+            let order = text("order");
+            if order != "status" && order != "recent" {
+                return;
+            }
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.order = order;
+                p.save(&shared.store);
+            }
+            push(&app);
         }
         "hideScopeNote" => {
             let shared = shared(&app);
