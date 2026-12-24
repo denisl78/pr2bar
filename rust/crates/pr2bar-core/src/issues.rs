@@ -73,26 +73,71 @@ impl Client {
     }
 
     /// Open issues assigned to the user on a Jira Cloud site, the most recently updated first.
-    /// `projects` limits it to those project keys; empty means all.
-    pub fn jira_issues(&self, site: &str, projects: &[String]) -> Result<Vec<Issue>> {
-        let body = json!({
-            "jql": jql(projects),
-            "fields": ["summary", "status", "updated", "project"],
-            "maxResults": 50,
-        });
-        let answer = self.jira_post(&format!("{}/rest/api/3/search/jql", self.jira_root(site)), site, &body)?;
-        Ok(arr(&answer["issues"])
-            .iter()
-            .filter_map(|i| {
-                let key = i["key"].as_str()?;
-                let f = &i["fields"];
-                let url = format!("https://{site}/browse/{key}");
-                let project = f["project"]["name"].as_str().or(f["project"]["key"].as_str()).unwrap_or("").to_string();
-                let status = f["status"]["name"].as_str().map(str::to_string);
-                Some(Issue::new_from(&url, key.into(), f["summary"].as_str().unwrap_or("Untitled"), project, status, "jira", site, service_date(f["updated"].as_str())))
-            })
-            .collect())
+    /// `projects` limits it to those project keys; empty means all. Issues in a `hidden` status are left out.
+    pub fn jira_issues(&self, site: &str, projects: &[String], hidden: &[String]) -> Result<Vec<Issue>> {
+        let url = format!("{}/rest/api/3/search/jql", self.jira_root(site));
+        let mut kept: Vec<Issue> = vec![];
+        let mut next: Option<String> = None;
+        // Finished issues that the workflow doesn't call done can fill whole pages: read a few until 50 open ones.
+        for _ in 0..4 {
+            let mut body = json!({
+                "jql": jql(projects),
+                "fields": ["summary", "status", "updated", "project", "resolution"],
+                "maxResults": 50,
+            });
+            if let Some(token) = &next {
+                body["nextPageToken"] = token.clone().into();
+            }
+            let answer = self.jira_post(&url, site, &body)?;
+            for issue in arr(&answer["issues"]).iter().filter(|i| is_open(i, hidden)).filter_map(|i| jira_issue(site, i)) {
+                if !kept.iter().any(|k| k.key == issue.key) {
+                    kept.push(issue);
+                }
+            }
+            next = answer["nextPageToken"].as_str().map(str::to_string);
+            if kept.len() >= 50 || next.is_none() || answer["isLast"].as_bool() == Some(true) {
+                break;
+            }
+        }
+        kept.truncate(50);
+        Ok(kept)
     }
+
+    /// False when there is no Atlassian site at this address: its public `/_edge/tenant_info` isn't there.
+    /// None when that couldn't be asked.
+    pub fn jira_site_exists(&self, site: &str) -> Option<bool> {
+        let status = self.status_of(&format!("{}/_edge/tenant_info", self.jira_root(site)))?;
+        Some(status != 404)
+    }
+}
+
+/// The statuses left out by default: finished ones that a workflow may not count as done.
+pub const HIDDEN_STATUSES: &str = "Completed, Closed, Resolved, Done, Cancelled, Canceled, Rejected, Won't Do";
+
+/// "Completed, Closed" as a list.
+pub fn statuses(text: &str) -> Vec<String> {
+    text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// Not resolved, not in the done category, and not in a status the user hides.
+fn is_open(issue: &Value, hidden: &[String]) -> bool {
+    let f = &issue["fields"];
+    let status = f["status"]["name"].as_str().unwrap_or("");
+    f["resolution"].is_null()
+        && f["status"]["statusCategory"]["key"].as_str() != Some("done")
+        && !hidden.iter().any(|h| h.eq_ignore_ascii_case(status))
+}
+
+fn jira_issue(site: &str, i: &Value) -> Option<Issue> {
+    let key = i["key"].as_str()?;
+    let f = &i["fields"];
+    let url = format!("https://{site}/browse/{key}");
+    let project = f["project"]["name"].as_str().or(f["project"]["key"].as_str()).unwrap_or("").to_string();
+    let status = f["status"]["name"].as_str().map(str::to_string);
+    Some(Issue::new_from(&url, key.into(), f["summary"].as_str().unwrap_or("Untitled"), project, status, "jira", site, service_date(f["updated"].as_str())))
+}
+
+impl Client {
 
     /// Tries a Jira token. None means it works.
     pub fn jira_verify(&self, site: &str, credential: &Credential) -> Option<ServiceError> {
@@ -126,6 +171,28 @@ mod tests {
         // Only letters, digits and underscores get through, each one quoted: no parenthesis, quote or operator.
         assert_eq!(project_keys(&["A) OR 1=1 --".into(), "B_2".into()]), ["OR", "B_2"]);
         assert!(jql(&["A) OR 1=1 --".into()]).contains(r#"project in ("OR")"#));
+    }
+
+    #[test]
+    fn hidden_statuses() {
+        assert_eq!(statuses(" Completed, Won't Do ,,"), ["Completed", "Won't Do"]);
+        let hidden = statuses(HIDDEN_STATUSES);
+        let issue = |status: &str, category: &str, resolution: Value| json!({"fields": {"status": {"name": status, "statusCategory": {"key": category}}, "resolution": resolution}});
+        assert!(is_open(&issue("In Progress", "indeterminate", Value::Null), &hidden));
+        assert!(!is_open(&issue("completed", "indeterminate", Value::Null), &hidden), "by name, any case");
+        assert!(!is_open(&issue("In Review", "indeterminate", json!({"name": "Fixed"})), &hidden), "resolved");
+        assert!(!is_open(&issue("Shipped", "done", Value::Null), &hidden), "done category");
+    }
+
+    /// Against the real Atlassian, with a site that exists in PR2BAR_JIRA_SITE:
+    /// `PR2BAR_JIRA_SITE=your-site.atlassian.net cargo test -p pr2bar-core issues::tests::sites_live -- --ignored`
+    #[test]
+    #[ignore]
+    fn sites_live() {
+        let client = Client::new(std::sync::Arc::new(|_: &str| None));
+        let site = std::env::var("PR2BAR_JIRA_SITE").expect("PR2BAR_JIRA_SITE");
+        assert_eq!(client.jira_site_exists(&site), Some(true));
+        assert_eq!(client.jira_site_exists("pr2bar-no-such-site-7f3a9c.atlassian.net"), Some(false));
     }
 
     #[test]

@@ -8,7 +8,6 @@ use pr2bar_core::refresher::{MergeOutcome, Refresher};
 use pr2bar_core::{AppState, Builds, PrLink, Service, Snapshot, Status, Store, TrackedPr};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::TcpStream;
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,20 +20,14 @@ struct Mock {
 
 impl Mock {
     fn start() -> Mock {
-        // One server per test: they run at the same time. A port the system says is free, not one picked blindly,
-        // which something else on the computer may be using.
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).expect("a free port");
+        // One server per test: they run at the same time. The server takes a free port itself and says which,
+        // so that no other test can be given the same one in between.
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock_server.py");
-        let process = Command::new("python3").arg(script).arg(port.to_string()).spawn().expect("python3");
-        // Python can take a while to start on a busy machine.
-        let up = (0..300).any(|_| {
-            let ready = TcpStream::connect(("127.0.0.1", port)).is_ok();
-            if !ready {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            ready
-        });
-        assert!(up, "the mock server didn't start on port {port}");
+        let mut process =
+            Command::new("python3").arg(script).arg("0").stdout(std::process::Stdio::piped()).spawn().expect("python3");
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(process.stdout.take().expect("its output")), &mut line).expect("its port");
+        let port: u16 = line.trim().parse().expect("a port number");
         Mock { base: format!("http://127.0.0.1:{port}"), process, http: reqwest::blocking::Client::new() }
     }
 
@@ -1238,14 +1231,34 @@ fn issues_assigned_to_me() {
     mock.set(json!({"POST /rest/api/3/search/jql": {"_code": 200, "_body": {"issues": [
         {"key": "ACME-7", "fields": {"summary": "Fix the login page", "status": {"name": "In Progress"}, "updated": "2026-01-02T10:00:00.000+0000", "project": {"key": "ACME", "name": "Acme Web"}}},
         {"key": "OPS-3", "fields": {"summary": "Rotate keys", "status": {"name": "To Do"}, "project": {"key": "OPS"}}}]}}}));
-    let jira = c.jira_issues("acme.atlassian.net", &["acme".into()]).unwrap();
+    let hidden = pr2bar_core::issues::statuses(pr2bar_core::issues::HIDDEN_STATUSES);
+    let jira = c.jira_issues("acme.atlassian.net", &["acme".into()], &hidden).unwrap();
     assert_eq!(ids(jira.clone()), ["ACME-7 Acme Web Fix the login page Some(\"In Progress\")", "OPS-3 OPS Rotate keys Some(\"To Do\")"]);
     assert_eq!(jira[0].url, "https://acme.atlassian.net/browse/ACME-7");
     assert_eq!(jira[0].updated, Some(1767348000.0), "Jira's date");
     let sent: Value = serde_json::from_str(mock.merges().last().unwrap()[1].as_str().unwrap()).unwrap();
     assert!(sent["jql"].as_str().unwrap().contains(r#"project in ("ACME")"#), "only the chosen projects");
     mock.set(json!({"POST /rest/api/3/search/jql": {"_code": 401}}));
-    assert_eq!(c.jira_issues("acme.atlassian.net", &[]).unwrap_err().message(Service::Bitbucket), "Bitbucket rejected the token");
+    assert_eq!(c.jira_issues("acme.atlassian.net", &[], &hidden).unwrap_err().message(Service::Bitbucket), "Bitbucket rejected the token");
+
+    // Finished issues the workflow doesn't call done: by resolution, category, or a hidden status name. More pages are read.
+    let issue = |key: &str, status: &str, category: &str, resolution: Value| json!({"key": key, "fields": {"summary": key,
+        "status": {"name": status, "statusCategory": {"key": category}}, "resolution": resolution, "project": {"key": "ACME"}}});
+    mock.set(json!({"POST /rest/api/3/search/jql": {"_code": 200, "_body": {"nextPageToken": "page2", "isLast": false, "issues": [
+        issue("ACME-1", "In Progress", "indeterminate", Value::Null),
+        issue("ACME-2", "Completed", "indeterminate", Value::Null),
+        issue("ACME-3", "In Review", "indeterminate", json!({"name": "Done"})),
+        issue("ACME-4", "Closed", "done", Value::Null),
+        issue("ACME-5", "To Do", "new", Value::Null)]}}}));
+    let before = mock.merges().len();
+    let open = c.jira_issues("acme.atlassian.net", &[], &hidden).unwrap();
+    assert_eq!(open.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["ACME-1", "ACME-5"], "only open ones, each once");
+    let sent = mock.merges();
+    assert_eq!(sent.len() - before, 4, "reads up to four pages while too few are open");
+    let second: Value = serde_json::from_str(sent[before + 1][1].as_str().unwrap()).unwrap();
+    assert_eq!(second["nextPageToken"], "page2", "asks for the next page");
+    let shown = c.jira_issues("acme.atlassian.net", &[], &[]).unwrap();
+    assert!(shown.iter().any(|i| i.id == "ACME-2"), "a status shows when it isn't hidden");
     mock.set(json!({"/rest/api/3/myself": {"accountId": "x"}}));
     assert_eq!(c.jira_verify("acme.atlassian.net", &creds["acme.atlassian.net"]), None, "a working token");
 

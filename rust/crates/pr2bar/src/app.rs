@@ -72,11 +72,13 @@ struct Prefs {
     issue_notify: bool,
     /// Jira project keys to limit it to, such as "PROJ, OPS". Empty for all.
     jira_projects: String,
+    /// Jira statuses to leave out, for finished ones that a workflow doesn't count as done.
+    jira_hidden: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new() }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
     }
 }
 
@@ -729,7 +731,7 @@ fn push(app: &AppHandle) {
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
         "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged,
-                 "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects},
+                 "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects, "jiraHidden": p.jira_hidden},
         "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira,
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
     });
@@ -1052,6 +1054,16 @@ fn message(app: AppHandle, body: Value) {
             {
                 let mut p = shared.prefs.lock().unwrap();
                 p.jira_projects = pr2bar_core::issues::project_keys(&[text("text")]).join(", ");
+                p.save(&shared.store);
+            }
+            push(&app);
+            find(&app);
+        }
+        "setJiraHidden" => {
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.jira_hidden = pr2bar_core::issues::statuses(&text("text")).join(", ");
                 p.save(&shared.store);
             }
             push(&app);
@@ -1436,8 +1448,9 @@ fn find_issues(shared: &Shared, services: &BTreeMap<String, Service>, p: &Prefs)
     let client = &shared.refresher.client;
     let mut results = BTreeMap::new();
     let projects = [p.jira_projects.clone()];
+    let hidden = pr2bar_core::issues::statuses(&p.jira_hidden);
     for site in shared.credentials.jira_sites() {
-        let result = client.jira_issues(&site, &projects);
+        let result = client.jira_issues(&site, &projects, &hidden);
         results.insert(site, result);
     }
     for host in shared.credentials.hosts() {
@@ -1463,7 +1476,12 @@ fn save_jira(app: &AppHandle, site: String, email: String, token: String) {
     std::thread::spawn(move || {
         let shared = shared(&app);
         let credential = Credential { email, token };
-        let mut problem = shared.refresher.client.jira_verify(&site, &credential).map(|e| match e {
+        let client = &shared.refresher.client;
+        let mut problem = client.jira_verify(&site, &credential).map(|e| match e {
+            // The likeliest mistake: a site name that isn't the company's.
+            _ if client.jira_site_exists(&site) == Some(false) => {
+                format!("{site} isn't a Jira site. Open Jira in your browser and copy the address before /browse.")
+            }
             pr2bar_core::client::ServiceError::BadCredential => "Jira rejected the email or token".to_string(),
             pr2bar_core::client::ServiceError::NotFound | pr2bar_core::client::ServiceError::Offline => format!("Couldn't reach Jira at {site}"),
             e => e.message(Service::Bitbucket).replace("Bitbucket", "Jira"),
