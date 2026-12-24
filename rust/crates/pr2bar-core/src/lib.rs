@@ -18,6 +18,7 @@ pub mod refresher;
 pub mod session;
 pub mod status;
 pub mod store;
+pub mod updates;
 
 pub use link::{PrLink, Service};
 pub use models::{AppState, Builds, Check, CheckState, Group, Snapshot, Status, TrackedPr};
