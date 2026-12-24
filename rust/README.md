@@ -16,13 +16,16 @@ with MATE, Xfce, KDE or GNOME. pr2bar uses GTK 3, which every one of these has, 
 
 ### From a package
 
-The packages need Ubuntu 24.04, Debian 13 or Fedora 40, or later. On Ubuntu 22.04 and Debian 12, build from source.
+The packages need Ubuntu 24.04, Debian 13 or Fedora 40, or later. Ubuntu 22.04 has a package of its own, from 2.4.3 on. On
+Debian 12, build from source.
 
 Download the `.deb` or `.rpm` from [Releases](https://github.com/denisl78/pr2bar/releases), or from the latest
 [build](https://github.com/denisl78/pr2bar/actions) (pr2bar-linux), then:
 
     # Ubuntu, Debian
     sudo apt install ./pr2bar_*_amd64.deb
+    # Ubuntu 22.04
+    sudo apt install ./pr2bar_*_ubuntu22.04_amd64.deb
     # Fedora
     sudo dnf install ./pr2bar-*.x86_64.rpm
 
@@ -41,11 +44,17 @@ The same packages, from a repository, so that new versions come with your system
     # Ubuntu, Debian
     sudo wget -P /etc/apt/sources.list.d https://denisl78.github.io/pr2bar/pr2bar.sources
     sudo apt update && sudo apt install pr2bar
+    # Ubuntu 22.04
+    sudo wget -P /etc/apt/sources.list.d https://denisl78.github.io/pr2bar/pr2bar-ubuntu22.04.sources
+    sudo apt update && sudo apt install pr2bar
 
 Fedora asks whether to trust the key. Its fingerprint is
 `D2C1 A9EC 6B77 5E4E 8DE7 CFEB B5D1 8214 718B 40B4`. This also works if you already installed a package. After an update, quit pr2bar
 and open it again. To stop getting updates, delete `/etc/yum.repos.d/pr2bar.repo` or
-`/etc/apt/sources.list.d/pr2bar.sources`.
+`/etc/apt/sources.list.d/pr2bar.sources` (`pr2bar-ubuntu22.04.sources` on Ubuntu 22.04).
+
+After upgrading Ubuntu 22.04 to a later version, delete `pr2bar-ubuntu22.04.sources` and add the repository for Ubuntu
+above. The next update then brings the usual package.
 
 ### From source
 

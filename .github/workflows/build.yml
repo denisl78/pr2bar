@@ -76,10 +76,76 @@ jobs:
             rust/target/release/bundle/deb/*.deb
             rust/target/release/bundle/rpm/*.rpm
 
+  ubuntu-22-04:
+    # A package of its own: a program built on Fedora needs a newer glibc than Ubuntu 22.04 has.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Install Rust and the libraries
+        working-directory: /
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends build-essential ca-certificates curl file git pkg-config python3 \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev
+          curl -fsSL https://sh.rustup.rs -o rustup.sh
+          sh rustup.sh -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Test
+        run: cargo test --locked
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Make the .deb package
+        working-directory: rust/crates/pr2bar
+        run: cargo tauri build --bundles deb
+      - name: Make it the one for Ubuntu 22.04
+        run: bash ../packaging/ubuntu-22.04-deb.sh target/release/bundle/deb/*.deb ../packages
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pr2bar-ubuntu22.04
+          path: packages/*.deb
+
+  ubuntu-22-04-try:
+    # On a system without the build's libraries, so that a missing dependency shows.
+    needs: ubuntu-22-04
+    if: ${{ !cancelled() && needs.ubuntu-22-04.result == 'success' }}
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pr2bar-ubuntu22.04
+          path: packages
+      - name: Install the package and start it
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ./packages/*.deb
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' |
+            timeout 20 pr2bar --mcp | tee answer
+          grep -q '"serverInfo"' answer
+
   linux-release:
     # Apart from the build, so that only this short job, which runs no outside code, can write to the repository.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: linux
+    needs: [linux, ubuntu-22-04-try]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -91,6 +157,10 @@ jobs:
         with:
           name: pr2bar-linux
           path: packages
+      - uses: actions/download-artifact@v8
+        with:
+          name: pr2bar-ubuntu22.04
+          path: packages/deb
       - name: Attach the packages to the release
         env:
           GH_TOKEN: ${{ github.token }}

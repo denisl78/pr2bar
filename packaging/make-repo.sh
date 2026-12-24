@@ -36,22 +36,34 @@ metadata_expire=6h
 EOF
 
 # apt
-index=dists/stable/main/binary-amd64
-mkdir -p "$out/deb/pool" "$out/deb/$index/by-hash/SHA256"
-cp "$in"/*.deb "$out/deb/pool/"
-cd "$out/deb"
-apt-ftparchive packages pool > "$index/Packages"
-gzip -9nk "$index/Packages"
-for f in "$index"/Packages*; do
-  cp "$f" "$index/by-hash/SHA256/$(sha256sum < "$f" | cut -d' ' -f1)"
+# make_apt <folder in the repository> <name of the .sources file> <.deb>...
+make_apt() {
+  local folder=$1 name=$2 index=dists/stable/main/binary-amd64 o=APT::FTPArchive::Release
+  shift 2
+  mkdir -p "$out/$folder/pool" "$out/$folder/$index/by-hash/SHA256"
+  cp "$@" "$out/$folder/pool/"
+  cd "$out/$folder"
+  apt-ftparchive packages pool > "$index/Packages"
+  gzip -9nk "$index/Packages"
+  for f in "$index"/Packages*; do
+    cp "$f" "$index/by-hash/SHA256/$(sha256sum < "$f" | cut -d' ' -f1)"
+  done
+  apt-ftparchive -o $o::Origin=pr2bar -o $o::Label=pr2bar -o $o::Suite=stable -o $o::Codename=stable \
+    -o $o::Architectures=amd64 -o $o::Components=main -o $o::Acquire-By-Hash=yes release dists/stable > "$out/Release"
+  mv "$out/Release" dists/stable/Release
+  gpg --batch --local-user "$key" --clearsign --output dists/stable/InRelease dists/stable/Release
+  gpg --batch --local-user "$key" --armor --detach-sign --output dists/stable/Release.gpg dists/stable/Release
+  {
+    printf 'Types: deb\nURIs: %s/%s\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By:\n' "$url" "$folder"
+    sed 's/^$/./; s/^/ /' "$out/pr2bar.asc"
+  } > "$out/$name.sources"
+}
+debs=() old=()
+for f in "$in"/*.deb; do
+  if [[ $f == *_ubuntu22.04_amd64.deb ]]; then old+=("$f"); else debs+=("$f"); fi
 done
-o=APT::FTPArchive::Release
-apt-ftparchive -o $o::Origin=pr2bar -o $o::Label=pr2bar -o $o::Suite=stable -o $o::Codename=stable \
-  -o $o::Architectures=amd64 -o $o::Components=main -o $o::Acquire-By-Hash=yes release dists/stable > "$out/Release"
-mv "$out/Release" dists/stable/Release
-gpg --batch --local-user "$key" --clearsign --output dists/stable/InRelease dists/stable/Release
-gpg --batch --local-user "$key" --armor --detach-sign --output dists/stable/Release.gpg dists/stable/Release
-{
-  printf 'Types: deb\nURIs: %s/deb\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By:\n' "$url"
-  sed 's/^$/./; s/^/ /' "$out/pr2bar.asc"
-} > "$out/pr2bar.sources"
+make_apt deb pr2bar "${debs[@]}"
+# Releases up to 2.4.2 have no package for Ubuntu 22.04.
+if ((${#old[@]})); then
+  make_apt deb-ubuntu22.04 pr2bar-ubuntu22.04 "${old[@]}"
+fi
