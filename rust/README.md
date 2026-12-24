@@ -32,15 +32,20 @@ It installs `/usr/bin/pr2bar`, with a menu entry. Open pr2bar from the menu.
 
 The same packages, from a repository, so that new versions come with your system's updates. It has the last 5 versions.
 
-    # Fedora
+    # Fedora 41 and later
+    sudo dnf config-manager addrepo --from-repofile=https://denisl78.github.io/pr2bar/pr2bar.repo
+    sudo dnf install pr2bar
+    # Fedora 40
     sudo curl -fo /etc/yum.repos.d/pr2bar.repo https://denisl78.github.io/pr2bar/pr2bar.repo
     sudo dnf install pr2bar
     # Ubuntu, Debian
     sudo wget -P /etc/apt/sources.list.d https://denisl78.github.io/pr2bar/pr2bar.sources
     sudo apt update && sudo apt install pr2bar
 
-Fedora asks once whether to trust the key. This also works if you already installed a package. After an update, quit pr2bar
-and open it again. To stop getting updates, delete the file that the first command made.
+Fedora asks whether to trust the key. Its fingerprint is
+`D2C1 A9EC 6B77 5E4E 8DE7 CFEB B5D1 8214 718B 40B4`. This also works if you already installed a package. After an update, quit pr2bar
+and open it again. To stop getting updates, delete `/etc/yum.repos.d/pr2bar.repo` or
+`/etc/apt/sources.list.d/pr2bar.sources`.
 
 ### From source
 
