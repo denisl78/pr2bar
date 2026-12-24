@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::TcpStream;
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 struct Mock {
@@ -22,17 +21,20 @@ struct Mock {
 
 impl Mock {
     fn start() -> Mock {
-        // One server per test: they run at the same time.
-        static STARTED: AtomicU16 = AtomicU16::new(0);
-        let port = 20000 + (std::process::id() % 20000) as u16 + STARTED.fetch_add(1, Ordering::Relaxed);
+        // One server per test: they run at the same time. A port the system says is free, not one picked blindly,
+        // which something else on the computer may be using.
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).expect("a free port");
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock_server.py");
         let process = Command::new("python3").arg(script).arg(port.to_string()).spawn().expect("python3");
-        for _ in 0..50 {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                break;
+        // Python can take a while to start on a busy machine.
+        let up = (0..300).any(|_| {
+            let ready = TcpStream::connect(("127.0.0.1", port)).is_ok();
+            if !ready {
+                std::thread::sleep(Duration::from_millis(100));
             }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+            ready
+        });
+        assert!(up, "the mock server didn't start on port {port}");
         Mock { base: format!("http://127.0.0.1:{port}"), process, http: reqwest::blocking::Client::new() }
     }
 
@@ -382,6 +384,7 @@ fn checking_notifying_and_merging() {
     assert_eq!(e[0].body, "Fix login\nAll 2 in Login are merged", "finished group");
     let (s, _) = step(open_pr(), Some(vec![clean()]), none());
     assert_eq!(s.status, Status::Merged, "merged ones are not polled again");
+    assert!(s.updated_at.is_some(), "but one with no date yet got one, once");
 
     // Data Center
     let d = "/rest/api/1.0/projects/OPS/repos/argo/pull-requests/7";

@@ -21,6 +21,9 @@ pub struct AgentSession {
     pub claude_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory: Option<String>,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// What a T3 Code thread id may contain unencoded in the link.
@@ -41,7 +44,7 @@ impl AgentSession {
         let t3_link = value(&["T3CODE_THREAD_ID"]).and_then(|t| Self::t3_link(&t, value(&["T3CODE_HOME"]), env));
         let claude_session = value(&["CLAUDE_CODE_SESSION_ID"]).filter(|s| is_uuid(s));
         let directory = value(&["CLAUDE_PROJECT_DIR"]).or_else(|| Some(cwd.to_string()));
-        let s = AgentSession { orca_pane, orca_worktree, in_orca, t3_link, claude_session, directory };
+        let s = AgentSession { extra: Default::default(), orca_pane, orca_worktree, in_orca, t3_link, claude_session, directory };
         (s.app_name().is_some() || s.claude_session.is_some()).then_some(s)
     }
 
