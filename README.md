@@ -10,6 +10,7 @@ Follow your Bitbucket and GitHub pull requests, and GitLab merge requests, from 
 - **Set the merge order** between pull requests, also across repos: the second waits until the first is merged
 - **Get notified** when a status changes or someone asks for your review
 - **Merge** from the panel, with a confirmation
+- **See the open issues** assigned to you, from Jira, GitHub and GitLab
 - **Continue** the Claude Code session that created a pull request
 - **Let your AI assistant update the list** through the built-in MCP server
 
@@ -20,18 +21,22 @@ Follow your Bitbucket and GitHub pull requests, and GitLab merge requests, from 
 
 ### Linux
 
-Ubuntu 22.04, Debian 12 and Fedora 40, or later. [Install on Linux](rust/README.md#1-install-on-linux) explains
-installing from a package, with or without updates, and from source. In short, from a clone:
+Ubuntu 22.04, Debian 12 and Fedora 41, or later. New versions come with your system's updates:
 
-    bash rust/install-linux.sh
+    # Ubuntu, Debian
+    sudo wget -P /etc/apt/sources.list.d https://denisl78.github.io/pr2bar/pr2bar.sources
+    sudo apt update && sudo apt install pr2bar
+    # Fedora
+    sudo dnf config-manager addrepo --from-repofile=https://denisl78.github.io/pr2bar/pr2bar.repo
+    sudo dnf install pr2bar
 
-`bash rust/install-linux.sh --remove` deletes the app but keeps your list and tokens.
+Then open pr2bar from the menu. On GNOME outside Ubuntu, the icon needs an extension.
+[Install on Linux](rust/README.md#1-install-on-linux) has that, Fedora 40, single packages, and building from source.
 
 ### macOS
 
 > **Not tried on a Mac yet.** The code passes the compiler's checks for Apple silicon and Intel, but nobody has built or run
-> this version there. There is no download, so you build it yourself. The last version made for the Mac is the Swift app,
-> 1.8.1.
+> it there. There is no download, so you build it yourself.
 
 Needs macOS 13 or later.
 
@@ -42,10 +47,7 @@ Needs macOS 13 or later.
        . "$HOME/.cargo/env"
        cargo install tauri-cli --version "^2" --locked
 
-2. If you have the Swift app, turn off Open at login in its Settings, quit it, and delete `pr2bar.app` from
-   `~/Applications` or `/Applications`. The new app keeps its list, but you have to add your tokens again.
-
-3. Build it from a clone, and put it in Applications:
+2. Build it from a clone, and put it in Applications:
 
        cd rust/crates/pr2bar
        cargo build --release --locked
@@ -57,7 +59,7 @@ Needs macOS 13 or later.
    The first build command also makes the app's page, which the second one needs.
 
 The icon is in the menu bar: a left click opens the list, a right click shows the menu. Clicking a notification doesn't
-open the pull request on macOS yet. To update, pull the changes and do step 3 again. macOS may then ask once for Keychain
+open the pull request on macOS yet. To update, pull the changes and do step 2 again. macOS may then ask once for Keychain
 access: choose Always Allow.
 
 To remove it, turn off Open at login in Settings, quit pr2bar and delete `/Applications/pr2bar.app`. Your list and tokens
@@ -77,8 +79,7 @@ https://id.atlassian.com/manage-profile/security/api-tokens, choose Bitbucket, a
 `write:pullrequest:bitbucket`. Enter your Atlassian email and the token.
 
 The user permission is how pr2bar knows which pull requests are yours. Without it, everything works except finding them
-and showing new comments.
-Tokens made before version 1.8 may not have it, and a token's permissions can't be changed later, so create a new one.
+and showing new comments. A token's permissions can't be changed later: if yours doesn't have it, create a new one.
 
 **Bitbucket Data Center:** paste any pull request link from your server first. Settings then shows a
 field for that server. Use an HTTP access token with read access, or write access to merge.
@@ -111,6 +112,35 @@ which the Merge button needs. To only follow merge requests, tick `read_api` ins
 - **Self-managed GitLab:** paste any merge request link from your server first. Settings then shows a field for that server.
   A GitLab under a path, such as `company.com/gitlab`, isn't supported.
 - **Merge trains:** pr2bar doesn't merge in a project that uses them. Add the merge request to the train on GitLab.
+
+## Connect Jira
+
+The Issues tab shows the open Jira issues assigned to you. This works with Jira Cloud, one site at a time. pr2bar only reads
+issues and never changes them.
+
+1. Open Settings and click **Connect** next to Jira, or click **Connect Jira** in the Issues tab.
+2. Click **Create a token**. On Atlassian's page, choose **Create API token**, not the one *with scopes*: Jira doesn't accept
+   those at your site's address. This also means that the token you made for Bitbucket doesn't work here.
+3. Fill in the form, then click **Save token**:
+   - **Site:** the address you see when Jira is open in your browser, such as `your-company.atlassian.net`. You can also paste
+     a link to any issue.
+   - **Email:** the one of your Atlassian account.
+   - **API token:** the token you just created.
+
+pr2bar tries the token before it keeps it. Atlassian's tokens expire after a year at most. When yours does, create a new one and
+click **Change** next to Jira.
+
+Under Issues in Settings you can:
+
+- show only some projects, by their keys, such as `PROJ, OPS`
+- choose which statuses to hide, for finished ones that your Jira workflow doesn't count as done
+- turn off the notification for newly assigned issues, or the whole tab
+
+If it doesn't connect:
+
+- **"isn't a Jira site":** open Jira in your browser and copy the address before `/browse`.
+- **"Jira rejected the email or token":** check that the email is your Atlassian account's, and that the token was made without
+  scopes.
 
 ## Use
 
@@ -207,7 +237,8 @@ add, group and remove pull requests by itself as it works.
 
 ## How it works
 
-- The app only reads from Bitbucket, GitHub and GitLab, except when you confirm a merge or an update. The MCP server can't merge.
+- The app only reads from Bitbucket, GitHub, GitLab and Jira, except when you confirm a merge or an update of a branch. The
+  MCP server can't merge.
 - Tokens are in the system keyring (GNOME Keyring or KWallet, the Keychain on macOS). The list is in
   `~/.local/share/pr2bar/prs.json`, or `~/Library/Application Support/pr2bar/prs.json` on macOS, and what pr2bar found is
   next to it in `found.json`.
@@ -216,7 +247,7 @@ add, group and remove pull requests by itself as it works.
 - GitLab's status comes from its `detailed_merge_status`, with the approvals and reviewers in two more requests.
 - Merged and declined pull requests are no longer polled. Closed ones on GitHub and GitLab are, because they can be reopened.
 - With more than about 6 open pull requests on Bitbucket, or 30 on GitHub, checks slow down a little to stay well inside
-  the hourly request limits. If one service's limit is reached, the other carries on.
+  the hourly request limits. If one service's limit is reached, the others carry on.
 
 `rust/crates/pr2bar-core` is the logic and MCP server, `rust/crates/pr2bar` the tray app, and
 `rust/crates/pr2bar/ui/popover.html` the interface. In `rust`, `cargo test` runs the tests against a pretend Bitbucket,
@@ -225,7 +256,7 @@ GitHub and GitLab. More in [rust/README.md](rust/README.md).
 ## Not affiliated
 
 This is an independent project. It is not affiliated with or endorsed by Atlassian,
-GitHub or GitLab. Bitbucket is a trademark of Atlassian. GitHub is a trademark of GitHub, Inc. GitLab is a trademark of
+GitHub or GitLab. Bitbucket and Jira are trademarks of Atlassian. GitHub is a trademark of GitHub, Inc. GitLab is a trademark of
 GitLab Inc.
 
 ## License
