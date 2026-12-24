@@ -10,6 +10,8 @@ mod notify;
 #[cfg(target_os = "linux")]
 mod sni;
 #[cfg(target_os = "linux")]
+mod theme;
+#[cfg(target_os = "linux")]
 mod xtray;
 
 use pr2bar_core::{AgentSession, Store, mcp::McpServer};
