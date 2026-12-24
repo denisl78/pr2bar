@@ -24,7 +24,7 @@ static QUERY: LazyLock<String> = LazyLock::new(|| {
   repository(owner: $owner, name: $name) {{
     nameWithOwner viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
     pullRequest(number: $number) {{
-      id title state isDraft mergeable mergeStateStatus reviewDecision
+      id title state isDraft updatedAt mergeable mergeStateStatus reviewDecision
       isInMergeQueue isMergeQueueEnabled viewerCanUpdateBranch headRefName baseRefName headRefOid
       author {{ login ... on User {{ name }} }}
       latestOpinionatedReviews(first: 50) {{ nodes {{ state author {{ login ... on User {{ name }} }} }} }}
