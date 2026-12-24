@@ -79,6 +79,7 @@ svg { display: block; flex: none; }
 .sub .repo { flex: 0 1 auto; min-width: 50px; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
 .sub .who2 { flex: 0 1 auto; min-width: 24px; max-width: 34%; overflow: hidden; text-overflow: ellipsis; }
 .sub .why { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sub .when { flex: none; margin-left: 6px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .talk { display: flex; align-items: center; gap: 3px; height: 22px; padding: 0 5px; border-radius: 5px; color: var(--ready); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .talk:hover { background: var(--hover); }
 .tabs .talk { display: inline-flex; height: auto; padding: 0; margin-left: 7px; vertical-align: -1px; }
@@ -282,14 +283,30 @@ function blockerOf(p) {
 const statusOf = p => realStatus(p) === "ready" && blockerOf(p) ? "waiting" : realStatus(p);
 const waitText = f => `Waiting for ${labelOf(f)}` + (realStatus(f) === "declined" ? `, which was ${nameOf(f).toLowerCase()}` : "");
 const ORDER = { ready: 0, conflict: 1, blocked: 2, running: 3, waiting: 3, unknown: 4, draft: 5, merged: 6, declined: 7 };
+// When the pull request itself last changed on the service. 0 until a check has said.
+const updatedOf = p => p.snapshot?.updatedAt || 0;
+// By status, or the most recently changed first, with merged and closed ones last.
+const byRecent = (a, b) => isOver(a) - isOver(b) || updatedOf(b) - updatedOf(a) || a.addedAt - b.addedAt;
+const byStatus = (a, b) => ORDER[statusOf(a)] - ORDER[statusOf(b)] || a.addedAt - b.addedAt;
 function inGroup(id) {
-  const prs = model.prs.filter(p => (p.groupID || "") === id).sort((a, b) => ORDER[statusOf(a)] - ORDER[statusOf(b)] || a.addedAt - b.addedAt);
+  const prs = model.prs.filter(p => (p.groupID || "") === id).sort(model.order === "recent" ? byRecent : byStatus);
   // One that waits comes right after the one it waits for.
   const out = [], put = p => { if (out.includes(p)) return; out.push(p); prs.filter(o => blockerOf(o) === p).forEach(put); };
   prs.filter(p => !prs.includes(blockerOf(p))).forEach(put);
   prs.forEach(put);
   return out;
 }
+
+// "now", "5m", "3h", "2d", or the date when it's older than a week.
+function when(t) {
+  const m = Math.floor((Date.now() / 1000 - t) / 60);
+  if (m < 1) return "now";
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h`;
+  if (m < 10080) return `${Math.floor(m / 1440)}d`;
+  return new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+const whenLong = t => "Updated " + new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 function ago(t) {
   if (!t) return "Not checked yet";
@@ -321,7 +338,8 @@ function prRow(p) {
     h("span", { class: "mark " + status, title: nameOf(p) }, svg(16, 16, MARK[status])),
     h("button", { class: "main", title: `${s?.title || p.url}\n${why}`, "aria-label": `${s?.title || p.url}. ${why}. Open in ${SERVICE[serviceOf(p)]}`, onclick: () => send("open", { key: p.key }) },
       h("div", { class: "title", dir: "auto" }, s?.title || `${repo} #${p.number}`),
-      h("div", { class: "sub" }, h("span", { class: "repo" }, repo), h("span", { class: "num" }, `#${p.number}`), h("span", { class: "why " + (p.error ? "blocked" : status) }, why))),
+      h("div", { class: "sub" }, h("span", { class: "repo" }, repo), h("span", { class: "num" }, `#${p.number}`), h("span", { class: "why " + (p.error ? "blocked" : status) }, why),
+        updatedOf(p) > 0 && h("span", { class: "when", title: whenLong(updatedOf(p)) }, when(updatedOf(p))))),
     talkButton(p),
     h("div", { class: "acts" },
       canMerge(p) && asking?.key !== p.key && h("button", { class: "btn merge", onclick: () => askMerge(p) }, "Merge"),
@@ -602,6 +620,11 @@ document.addEventListener("paste", e => {
 document.addEventListener("mouseup", () => setTimeout(() => {
   if (!inSettings && document.activeElement === document.body && !getSelection().toString()) $("paste").focus();
 }));
+// GTK shows a dropdown as a window of its own, which takes the focus: tell the app, so that it stays open meanwhile.
+const popupKeys = [" ", "Enter", "ArrowDown", "ArrowUp"];
+document.addEventListener("mousedown", e => { if (e.target.closest("select")) send("popup", { on: true }); }, true);
+document.addEventListener("keydown", e => { if (e.target.tagName === "SELECT" && popupKeys.includes(e.key)) send("popup", { on: true }); }, true);
+document.addEventListener("change", e => { if (e.target.tagName === "SELECT") send("popup", { on: false }); }, true);
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
   if (document.querySelector(".menu")) closeMenu(); else if (asking && !inSettings) { asking = null; render(); } else if (inSettings) hideSettings(); else send("close");
@@ -741,6 +764,9 @@ function renderSettings() {
     h("div", { class: "sec" }, h("h2", {}, "Preferences"),
       h("label", { class: "opt" }, h("span", {}, "Check every"), h("select", { onchange: e => send("setInterval", { seconds: +e.target.value }) },
         [[60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"]].map(([v, t]) => h("option", { value: v, selected: v === st.intervalSeconds }, t)))),
+      h("label", { class: "opt", title: "Inside each group. One that waits for another always comes right after it." }, h("span", {}, "Order pull requests"),
+        h("select", { onchange: e => send("setOrder", { order: e.target.value }) },
+          [["status", "By status"], ["recent", "Most recently changed first"]].map(([v, t]) => h("option", { value: v, selected: v === (model.order || "status") }, t)))),
       h("label", { class: "opt", title: "At the next check. In a group they stay until all of it is merged." }, h("span", {}, "Remove merged ones from the list"), h("input", { type: "checkbox", checked: !!model.find?.clean, onchange: e => send("setFind", { name: "cleanMerged", on: e.target.checked }) })),
       toggle("Notify me when a status changes", st.notifications, "setNotifications"),
       h("label", { class: "opt" }, h("span", {}, "Notify me when someone comments"), h("input", { type: "checkbox", checked: !!model.find?.comments, onchange: e => send("setFind", { name: "commentNotify", on: e.target.checked }) })),

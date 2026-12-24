@@ -122,6 +122,9 @@ pub struct Snapshot {
     pub approved_by: Vec<String>,
     pub changes_requested_by: Vec<String>,
     pub fetched_at: Timestamp,
+    /// When the pull request itself last changed on the service: a commit, a comment, a review or its description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<Timestamp>,
     /// The newest commit, so a merge never includes code the user hasn't seen the status of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,

@@ -1,5 +1,6 @@
 //! Turns a service's answers into one status, one short sentence and a list of checks.
 
+use crate::discovery::service_date;
 use crate::json::{arr, count, int, names, plural};
 use crate::models::{Builds, Check, CheckState, Snapshot, Status, now};
 use serde_json::Value;
@@ -104,6 +105,7 @@ pub fn cloud(pr: &Value, mergeability: Option<&Value>, builds: Builds) -> Snapsh
         approved_by: approved,
         changes_requested_by: changes,
         fetched_at: now(),
+        updated_at: service_date(pr["updated_on"].as_str()),
         head: s(&pr["source"]["commit"]["hash"]).map(str::to_string),
         merge_method: None,
         update: None,
@@ -234,6 +236,7 @@ pub fn server(pr: &Value, merge: Option<&Value>, builds: Builds) -> Snapshot {
         approved_by: approved,
         changes_requested_by: changes,
         fetched_at: now(),
+        updated_at: int(&pr["updatedDate"]).map(|ms| ms as f64 / 1000.0),
         head: s(&pr["fromRef"]["latestCommit"]).map(str::to_string),
         merge_method: None,
         update: None,
@@ -376,6 +379,7 @@ pub fn github(repo: &Value, nodes: &[Value], checks_hidden: bool) -> Snapshot {
         approved_by: approved,
         changes_requested_by: changes,
         fetched_at: now(),
+        updated_at: service_date(pr["updatedAt"].as_str()),
         head: s(&pr["headRefOid"]).map(str::to_string),
         merge_method: github_merge_method(repo),
         update: (verdict == "BEHIND" && !status.is_final() && pr["viewerCanUpdateBranch"].as_bool() == Some(true)).then(|| "merge".into()),
@@ -581,6 +585,7 @@ pub fn gitlab(mr: &Value, approvals: Option<&Value>, reviewers: Option<&Value>) 
         approved_by: approved,
         changes_requested_by: changes,
         fetched_at: now(),
+        updated_at: service_date(mr["updated_at"].as_str()),
         head: s(&mr["sha"]).map(str::to_string),
         merge_method: (mr["squash_on_merge"].as_bool() == Some(true)).then(|| "squash".into()),
         update: (verdict == "need_rebase" && !status.is_final()).then(|| "rebase".into()),
@@ -690,4 +695,21 @@ fn open(checks: &[Check], draft: bool, conflict: bool, queued: bool, known: bool
         summary += w.detail.as_deref().unwrap_or(&w.label);
     }
     (Status::Ready, summary)
+}
+
+#[cfg(test)]
+mod when_it_changed {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn each_service_says_when_a_pull_request_last_changed() {
+        let day = Some(1767348000.0); // 2026-01-02 10:00 UTC
+        let cloud = cloud(&json!({"state": "OPEN", "updated_on": "2026-01-02T10:00:00.123456+00:00"}), None, Builds::default());
+        let server = server(&json!({"state": "OPEN", "updatedDate": 1767348000000i64}), None, Builds::default());
+        let github = github(&json!({"pullRequest": {"state": "OPEN", "updatedAt": "2026-01-02T10:00:00Z"}}), &[], false);
+        let gitlab = gitlab(&json!({"state": "opened", "updated_at": "2026-01-02T10:00:00.000Z"}), None, None);
+        assert_eq!([cloud.updated_at, server.updated_at, github.updated_at, gitlab.updated_at], [day; 4]);
+        assert_eq!(super::cloud(&json!({"state": "OPEN"}), None, Builds::default()).updated_at, None, "unknown stays unknown");
+    }
 }
