@@ -1,11 +1,12 @@
 New in this version:
 
-- **When each pull request last changed:** every row now says it, as 10m, 3h, 2d or a date. Hover over it for the exact time.
-- **Most recently changed first:** in Settings, Order pull requests can now put the latest activity at the top of each group,
-  instead of ordering by status.
-- **pr2bar tells you about new versions.** Once a day it looks for a newer release and shows a note with What's new and a
-  Download link for your system. Settings has Check now, and a switch to turn it off.
-- **Fixed:** opening a dropdown in the window, such as Check every or the group picker, closed the window.
+- **Looks like the rest of your desktop on Linux:** the window takes its colors and font from your GTK theme, and follows a
+  change of theme or font right away. Colors used for text are kept readable on the theme's background.
+- **Says which agent sessions to restart after an update:** agents keep running the previous pr2bar until their session
+  restarts. A note now names them, such as "Claude Code (2) and the Claude desktop app", and goes away once they are
+  restarted. From the next update on, the agents themselves also say so.
+- **Fixed:** an agent session still on an older pr2bar could erase dates, comments and read markers when it changed the
+  list. Each version now keeps what a newer one saved. Merged and closed pull requests that have no date yet get one.
 
 **Linux:** download the `.deb` (Ubuntu 24.04 and later, Debian 13 and later) or the `.rpm` (Fedora 40 and later), then
 install it with `sudo apt install ./pr2bar_*_amd64.deb` or `sudo dnf install ./pr2bar-*.x86_64.rpm`, and open pr2bar
