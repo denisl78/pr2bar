@@ -192,6 +192,7 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
     <div class="note" id="note" hidden></div>
     <div class="note" id="unote" hidden></div>
     <div class="note" id="anote" hidden></div>
+    <div class="note" id="inote" hidden></div>
   </div>
   <div id="scroll"><div id="list"></div></div>
 </div>
@@ -574,6 +575,10 @@ function updateParts(u) {
 function updateNote() {
   $("unote").hidden = !model.update;
   if (model.update) $("unote").replaceChildren(...updateParts(model.update));
+  // A newer version was installed while this one runs.
+  $("inote").hidden = !model.installed;
+  if (model.installed) $("inote").replaceChildren(h("span", {}, `pr2bar ${model.installed} is installed. Restart to use it.`),
+    h("button", { class: "link", onclick: () => send("restartApp") }, "Restart"));
   // Agents that still run the pr2bar from before an update.
   const a = model.outdatedAgents;
   $("anote").hidden = !a;
