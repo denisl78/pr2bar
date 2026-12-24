@@ -179,6 +179,8 @@ pub fn run(mut store: Store) -> ExitCode {
             build_tray(handle)?;
             #[cfg(target_os = "linux")]
             crate::desktop::follow_dark_style(handle);
+            #[cfg(target_os = "linux")]
+            crate::theme::watch(handle);
             watch(handle.clone());
             tick_every_10_seconds(handle.clone());
             list_changed(handle);
@@ -645,7 +647,7 @@ fn service_of(app: &AppHandle, host: &str, s: &AppState) -> Service {
 
 // The page
 
-fn run_js(app: &AppHandle, script: &str) {
+pub(crate) fn run_js(app: &AppHandle, script: &str) {
     let ready = ui(&shared(app)).page_ready;
     if let (true, Some(w)) = (ready, window(app)) {
         let _ = w.eval(script);
@@ -744,6 +746,8 @@ fn message(app: AppHandle, body: Value) {
     match text("action").as_str() {
         "ready" => {
             ui(&shared(&app)).page_ready = true;
+            #[cfg(target_os = "linux")]
+            crate::theme::send(&app);
             push(&app);
             if window(&app).is_some_and(|w| w.is_visible().unwrap_or(false)) {
                 run_js(&app, "app.opened()");
