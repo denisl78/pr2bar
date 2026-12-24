@@ -1,8 +1,7 @@
 New in this version:
 
-- **Updates with your system:** pr2bar now has a `dnf` and an `apt` repository, so new versions come with your system's
-  updates. See "With updates" in `rust/README.md`.
-- **The row to paste links stays closed** until you click Add PR/MR, also when the list is empty.
+- **Ubuntu 22.04 and Debian 12:** the `.deb` now works there too, and so does the `apt` repository. It is the same package
+  and the same address for every Ubuntu and Debian. See "With updates" in `rust/README.md`.
 
 **Linux:** download the `.deb` (Ubuntu 22.04 and later, Debian 12 and later) or the `.rpm` (Fedora 40 and later), then
 install it with `sudo apt install ./pr2bar_*_amd64.deb` or `sudo dnf install ./pr2bar-*.x86_64.rpm`, and open pr2bar
