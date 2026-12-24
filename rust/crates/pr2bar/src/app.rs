@@ -63,11 +63,13 @@ struct Prefs {
     scope_note_off: bool,
     /// How pull requests are ordered in a group: "status", or "recent" for the most recently changed first.
     order: String,
+    /// Look for a newer version once a day.
+    check_for_updates: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into() }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true }
     }
 }
 
@@ -120,6 +122,9 @@ struct Ui {
     busy_agents: BTreeSet<String>,
     /// Set up since the app started, so not loaded there yet.
     restart_agents: BTreeSet<String>,
+    /// A newer version, once one is found.
+    release: Option<pr2bar_core::updates::Release>,
+    next_update_check: f64,
 }
 
 fn shared(app: &AppHandle) -> Arc<Shared> {
@@ -462,11 +467,15 @@ fn list_changed(app: &AppHandle) {
 fn tick_every_10_seconds(app: AppHandle) {
     std::thread::spawn(move || {
         loop {
-            let (due, find_due) = {
+            let (due, find_due, update_due) = {
                 let shared = shared(&app);
+                let updates = prefs(&shared).check_for_updates;
                 let ui = ui(&shared);
-                (now() >= ui.next_refresh, now() >= ui.next_find)
+                (now() >= ui.next_refresh, now() >= ui.next_find, updates && now() >= ui.next_update_check)
             };
+            if update_due {
+                look_for_update(&app, false);
+            }
             if find_due {
                 find(&app);
             }
@@ -678,6 +687,7 @@ fn push(app: &AppHandle) {
         (ui.refreshing, ui.agents.clone(), ui.busy_agents.clone(), ui.restart_agents.clone())
     };
     let p = prefs(&shared);
+    let update = ui(&shared).release.as_ref().map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null}));
     let (found, reviews, repos, problems) = {
         let d = discovery(&shared);
         (if p.find_mine { d.new_ones() } else { vec![] }, d.reviews(), d.saved.repos.clone(), d.problems.clone())
@@ -686,7 +696,7 @@ fn push(app: &AppHandle) {
         "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": refreshing,
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
-        "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": null, "checkForUpdates": false,
+        "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates,
         "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged},
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
     });
@@ -963,6 +973,33 @@ fn message(app: AppHandle, body: Value) {
             push(&app);
             find(&app);
         }
+        "setUpdates" => {
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.check_for_updates = on;
+                p.save(&shared.store);
+            }
+            if on {
+                look_for_update(&app, false);
+            } else {
+                ui(&shared).release = None;
+            }
+            push(&app);
+        }
+        "checkUpdate" => look_for_update(&app, true),
+        "openRelease" => {
+            let page = ui(&shared(&app)).release.as_ref().map(|r| r.page());
+            open_link(&app, &page.unwrap_or_else(|| format!("https://github.com/{}/releases", pr2bar_core::updates::REPOSITORY)));
+        }
+        "downloadUpdate" => {
+            let release = ui(&shared(&app)).release.clone();
+            if let Some(release) = release {
+                // The package for this system, or the release page to choose one.
+                let url = release.package_for_this_system().map(str::to_string).unwrap_or_else(|| release.page());
+                open_link(&app, &url);
+            }
+        }
         "setOrder" => {
             let order = text("order");
             if order != "status" && order != "recent" {
@@ -1201,5 +1238,35 @@ fn change_agents(app: &AppHandle, ids: Vec<String>, adding: bool) {
             );
         }
         push(&app);
+    });
+}
+
+// Updates
+
+/// Asks GitHub for the newest release, at most once a day by itself. `asked`: the person clicked Check now, so say how it went.
+fn look_for_update(app: &AppHandle, asked: bool) {
+    ui(&shared(app)).next_update_check = now() + 24.0 * 3600.0;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let latest = pr2bar_core::updates::Release::latest();
+        let current = app.package_info().version.to_string();
+        let newer = latest.clone().filter(|r| r.is_newer(&current));
+        {
+            let shared = shared(&app);
+            let mut ui = ui(&shared);
+            if latest.is_none() {
+                ui.next_update_check = now() + 3600.0; // try again in an hour
+            }
+            ui.release = newer.clone();
+        }
+        push(&app);
+        if asked {
+            let text = match (&latest, &newer) {
+                (None, _) => "Couldn't reach GitHub.".to_string(),
+                (_, None) => "pr2bar is up to date.".to_string(),
+                (_, Some(r)) => format!("Version {} is available.", r.version()),
+            };
+            toast(&app, &text, false);
+        }
     });
 }
