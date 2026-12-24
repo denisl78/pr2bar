@@ -19,6 +19,9 @@ struct Saved {
     github_hosts: BTreeSet<String>,
     #[serde(default)] // not in files from before version 2.0
     gitlab_hosts: BTreeSet<String>,
+    /// Jira sites. Not in `hosts`, so that nothing looks for pull requests there.
+    #[serde(default)]
+    jira: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -36,6 +39,7 @@ impl Credentials {
         let tokens = saved
             .hosts
             .iter()
+            .chain(saved.jira.iter())
             .filter_map(|h| {
                 let secret = keyring::Entry::new(SERVICE, h).ok()?.get_password().ok()?;
                 Some((h.clone(), serde_json::from_str(&secret).ok()?))
@@ -81,6 +85,21 @@ impl Credentials {
         Ok(())
     }
 
+    pub fn jira_sites(&self) -> Vec<String> {
+        self.saved.read().unwrap().jira.iter().cloned().collect()
+    }
+
+    /// A Jira site's token, in the keyring like the others.
+    pub fn save_jira(&self, site: &str, credential: &Credential) -> Result<(), String> {
+        let secret = serde_json::to_string(credential).map_err(|e| e.to_string())?;
+        keyring::Entry::new(SERVICE, site).and_then(|e| e.set_password(&secret)).map_err(|e| format!("The keyring refused to save the token: {e}"))?;
+        self.tokens.write().unwrap().insert(site.into(), credential.clone());
+        let mut saved = self.saved.write().unwrap();
+        saved.jira.insert(site.into());
+        self.write(&saved);
+        Ok(())
+    }
+
     pub fn remove(&self, host: &str) {
         if let Ok(entry) = keyring::Entry::new(SERVICE, host) {
             let _ = entry.delete_credential();
@@ -90,6 +109,7 @@ impl Credentials {
         saved.hosts.remove(host);
         saved.github_hosts.remove(host);
         saved.gitlab_hosts.remove(host);
+        saved.jira.remove(host);
         self.write(&saved);
     }
 

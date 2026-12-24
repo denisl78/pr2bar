@@ -10,6 +10,7 @@ pub mod agent_setup;
 pub mod discovery;
 mod github;
 mod gitlab;
+pub mod issues;
 pub mod json;
 pub mod link;
 pub mod mcp;

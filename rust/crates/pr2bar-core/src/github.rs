@@ -3,6 +3,7 @@
 use crate::client::{Answer, Client, Credential, MergeAnswer, Result, ServiceError, header_f64, read_answer};
 use crate::comments::{self, Comment};
 use crate::discovery::{Findings, FoundPr, Search, service_date};
+use crate::issues::Issue;
 use crate::json::{arr, int};
 use crate::link::PrLink;
 use crate::models::{Snapshot, now};
@@ -161,6 +162,25 @@ impl Client {
             out.reviews.extend(found("reviewed", true).into_iter().filter(|p| !keys.contains(&p.key)));
         }
         Ok(out)
+    }
+
+    // Issues
+
+    /// Open issues assigned to the user, the most recently updated first.
+    pub fn github_issues(&self, host: &str) -> Result<Vec<Issue>> {
+        const QUERY: &str = "query($q: String!) { search(type: ISSUE, first: 50, query: $q) { nodes { ... on Issue { url number title updatedAt repository { nameWithOwner } } } } }";
+        let (data, errors) = self.graphql(QUERY, json!({"q": "is:issue is:open archived:false assignee:@me sort:updated-desc"}), host, None, |_| {})?;
+        if data["search"].is_null() {
+            return Err(github_problem(&errors));
+        }
+        Ok(arr(&data["search"]["nodes"])
+            .iter()
+            .filter_map(|i| {
+                let url = i["url"].as_str()?;
+                let project = i["repository"]["nameWithOwner"].as_str()?.to_string();
+                Some(Issue::new_from(url, format!("#{}", i["number"].as_i64()?), i["title"].as_str().unwrap_or("Untitled"), project, None, "github", host, service_date(i["updatedAt"].as_str())))
+            })
+            .collect())
     }
 
     // Merging
