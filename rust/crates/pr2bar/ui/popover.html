@@ -942,7 +942,7 @@ const app = {
     lastHeight = 0;
     if (inSettings) { send("checkAgents"); renderSettings(); return; }
     render();
-    if (!model.prs.length) showAdder(true); else $(adding ? "paste" : "filter").focus();
+    $(adding ? "paste" : "filter").focus();
   },
 };
 window.app = app;
