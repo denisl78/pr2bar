@@ -67,11 +67,16 @@ struct Prefs {
     order: String,
     /// Look for a newer version once a day.
     check_for_updates: bool,
+    /// The Issues tab: issues assigned to the user that aren't done, from Jira, GitHub and GitLab.
+    issues: bool,
+    issue_notify: bool,
+    /// Jira project keys to limit it to, such as "PROJ, OPS". Empty for all.
+    jira_projects: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new() }
     }
 }
 
@@ -617,6 +622,12 @@ fn find(app: &AppHandle) {
             let keys: Vec<String> = discovery(&shared).new_ones().into_iter().map(|f| f.key).collect();
             add_found(&app, &keys, None);
         }
+        if p.issues {
+            let assigned = find_issues(&shared, &services, &p);
+            if !assigned.is_empty() && p.issue_notify {
+                notify_about(&app, &Discovery::issue_events(&assigned));
+            }
+        }
         let again = {
             let mut ui = ui(&shared);
             ui.finding = false;
@@ -703,6 +714,11 @@ fn push(app: &AppHandle) {
     let installed = ui(&shared).installed_version.clone();
     // Once the new version is installed, only restarting is left: the note about it replaces the one about the release.
     let update = ui(&shared).release.as_ref().filter(|_| installed.is_none()).map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null}));
+    let (issues, issue_problems) = {
+        let d = discovery(&shared);
+        (d.saved.issues.clone(), d.issue_problems.clone())
+    };
+    let jira = shared.credentials.jira_sites().into_iter().next().map(|site| json!({"site": site, "email": shared.credentials.get(&site).map(|c| c.email)}));
     let (found, reviews, repos, problems) = {
         let d = discovery(&shared);
         (if p.find_mine { d.new_ones() } else { vec![] }, d.reviews(), d.saved.repos.clone(), d.problems.clone())
@@ -712,7 +728,9 @@ fn push(app: &AppHandle) {
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
-        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged},
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged,
+                 "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects},
+        "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira,
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
     });
     run_js(app, &format!("app.update({model})"));
@@ -958,6 +976,8 @@ fn message(app: AppHandle, body: Value) {
                     "reviews" => p.reviews = on,
                     "reviewNotify" => p.review_notify = on,
                     "reviewCount" => p.review_count = on,
+                    "issues" => p.issues = on,
+                    "issueNotify" => p.issue_notify = on,
                     "commentNotify" => p.comment_notify = on,
                     "cleanMerged" => p.clean_merged = on,
                     _ => return,
@@ -1015,6 +1035,34 @@ fn message(app: AppHandle, body: Value) {
             if let Some(release) = release {
                 // The package for this system, or the release page to choose one.
                 let url = release.package_for_this_system().map(str::to_string).unwrap_or_else(|| release.page());
+                open_link(&app, &url);
+            }
+        }
+        "saveJira" => save_jira(&app, text("site"), text("email"), text("token")),
+        "removeJira" => {
+            let shared = shared(&app);
+            for site in shared.credentials.jira_sites() {
+                shared.credentials.remove(&site);
+            }
+            push(&app);
+            find(&app);
+        }
+        "setJiraProjects" => {
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.jira_projects = pr2bar_core::issues::project_keys(&[text("text")]).join(", ");
+                p.save(&shared.store);
+            }
+            push(&app);
+            find(&app);
+        }
+        "openJiraTokenPage" => open_link(&app, "https://id.atlassian.com/manage-profile/security/api-tokens"),
+        "openIssue" => {
+            let key = text("key");
+            let url = discovery(&shared(&app)).saved.issues.iter().find(|i| i.key == key).map(|i| i.url.clone());
+            if let Some(url) = url {
+                hide(&app);
                 open_link(&app, &url);
             }
         }
@@ -1378,4 +1426,58 @@ fn restart_into_update(app: &AppHandle) {
     }
     #[cfg(not(target_os = "linux"))]
     toast(app, "Quit pr2bar and open it again to use the new version.", false);
+}
+
+// Issues
+
+/// Issues assigned to the user from every connected source: Jira sites, and the GitHub and GitLab servers with a token.
+/// Returns the newly assigned ones.
+fn find_issues(shared: &Shared, services: &BTreeMap<String, Service>, p: &Prefs) -> Vec<pr2bar_core::issues::Issue> {
+    let client = &shared.refresher.client;
+    let mut results = BTreeMap::new();
+    let projects = [p.jira_projects.clone()];
+    for site in shared.credentials.jira_sites() {
+        let result = client.jira_issues(&site, &projects);
+        results.insert(site, result);
+    }
+    for host in shared.credentials.hosts() {
+        let result = match services.get(&host).copied().unwrap_or_else(|| shared.credentials.service(&host)) {
+            Service::Github => client.github_issues(&host),
+            Service::Gitlab => client.gitlab_issues(&host),
+            Service::Bitbucket => continue, // Bitbucket's issues are rarely used
+        };
+        results.insert(host, result);
+    }
+    discovery(shared).take_issues(&results)
+}
+
+/// Tries the Jira token first, and keeps it only if Jira accepts it. Only one Jira site.
+fn save_jira(app: &AppHandle, site: String, email: String, token: String) {
+    let Some(site) = pr2bar_core::issues::jira_site(&site) else {
+        return run_js(app, &format!("app.credentialResult(\"jira\", {})", js("That isn't a Jira site, such as your-company.atlassian.net.")));
+    };
+    if email.is_empty() || token.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shared = shared(&app);
+        let credential = Credential { email, token };
+        let mut problem = shared.refresher.client.jira_verify(&site, &credential).map(|e| match e {
+            pr2bar_core::client::ServiceError::BadCredential => "Jira rejected the email or token".to_string(),
+            pr2bar_core::client::ServiceError::NotFound | pr2bar_core::client::ServiceError::Offline => format!("Couldn't reach Jira at {site}"),
+            e => e.message(Service::Bitbucket).replace("Bitbucket", "Jira"),
+        });
+        if problem.is_none() {
+            for old in shared.credentials.jira_sites().into_iter().filter(|s| *s != site) {
+                shared.credentials.remove(&old);
+            }
+            problem = shared.credentials.save_jira(&site, &credential).err();
+        }
+        run_js(&app, &format!("app.credentialResult(\"jira\", {})", js(&problem)));
+        if problem.is_none() {
+            push(&app);
+            find(&app);
+        }
+    });
 }
