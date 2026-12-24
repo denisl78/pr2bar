@@ -98,3 +98,44 @@ jobs:
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --title "pr2bar ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
           gh release upload "$GITHUB_REF_NAME" packages/deb/*.deb packages/rpm/*.rpm --clobber
+
+  linux-repo:
+    # The dnf and apt repository, on GitHub Pages. Off until docs/package-repository.md is followed.
+    # Started by hand on master, it publishes the releases that are already there.
+    if: >-
+      ${{ !cancelled() && vars.PACKAGE_REPOSITORY == 'on' && (needs.linux-release.result == 'success' ||
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') }}
+    needs: linux-release
+    runs-on: ubuntu-latest
+    environment: github-pages   # holds the key
+    concurrency: linux-repo
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends createrepo-c rpm apt-utils gnupg
+      - name: Get the packages of the last 5 releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh release list --exclude-drafts --exclude-pre-releases --limit 5 --json tagName --jq '.[].tagName')
+          for tag in $tags; do
+            gh release download "$tag" --pattern '*.rpm' --pattern '*.deb' --dir packages
+          done
+      - name: Make the repository
+        env:
+          KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+        run: |
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          gpg --batch --quiet --import <<< "$KEY"
+          bash packaging/make-repo.sh packages site "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5

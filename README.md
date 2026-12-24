@@ -21,7 +21,7 @@ Follow your Bitbucket and GitHub pull requests, and GitLab merge requests, from 
 ### Linux
 
 Ubuntu 22.04, Debian 12 and Fedora 40, or later. [Install on Linux](rust/README.md#1-install-on-linux) explains
-installing from a package and from source. In short, from a clone:
+installing from a package, with or without updates, and from source. In short, from a clone:
 
     bash rust/install-linux.sh
 

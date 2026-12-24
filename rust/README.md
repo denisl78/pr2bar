@@ -28,6 +28,20 @@ Download the `.deb` or `.rpm` from [Releases](https://github.com/denisl78/pr2bar
 
 It installs `/usr/bin/pr2bar`, with a menu entry. Open pr2bar from the menu.
 
+### With updates
+
+The same packages, from a repository, so that new versions come with your system's updates. It has the last 5 versions.
+
+    # Fedora
+    sudo curl -fo /etc/yum.repos.d/pr2bar.repo https://denisl78.github.io/pr2bar/pr2bar.repo
+    sudo dnf install pr2bar
+    # Ubuntu, Debian
+    sudo wget -P /etc/apt/sources.list.d https://denisl78.github.io/pr2bar/pr2bar.sources
+    sudo apt update && sudo apt install pr2bar
+
+Fedora asks once whether to trust the key. This also works if you already installed a package. After an update, quit pr2bar
+and open it again. To stop getting updates, delete the file that the first command made.
+
 ### From source
 
 You need Rust 1.92 or later, and some libraries:
