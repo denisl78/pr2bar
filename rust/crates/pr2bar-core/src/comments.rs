@@ -15,6 +15,9 @@ pub struct Comment {
     /// The start of it, on one line.
     pub text: String,
     pub url: String,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Comment {
@@ -24,7 +27,7 @@ impl Comment {
         if short.len() < line.len() {
             short.push('…');
         }
-        Some(Comment { author: author.filter(|a| !a.is_empty()).unwrap_or("Someone").into(), at: at?, text: short, url })
+        Some(Comment { extra: Default::default(), author: author.filter(|a| !a.is_empty()).unwrap_or("Someone").into(), at: at?, text: short, url })
     }
 }
 

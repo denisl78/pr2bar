@@ -89,6 +89,9 @@ pub struct Check {
     pub detail: Option<String>,
     /// True when this check is what currently prevents merging.
     pub blocking: bool,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +141,9 @@ pub struct Snapshot {
     /// The newest comments by other people, oldest first. None when they couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments: Option<Vec<Comment>>,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -171,6 +177,9 @@ pub struct TrackedPr {
     /// When the newest comment was written that the user has read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments_seen: Option<Timestamp>,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl TrackedPr {
@@ -202,6 +211,9 @@ pub struct Group {
     pub name: String,
     #[serde(default)]
     pub collapsed: bool,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -209,11 +221,14 @@ pub struct Group {
 pub struct Settings {
     pub interval_seconds: u32,
     pub notifications: bool,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { interval_seconds: 120, notifications: true }
+        Settings { extra: Default::default(), interval_seconds: 120, notifications: true }
     }
 }
 
@@ -232,11 +247,14 @@ pub struct AppState {
     pub refresh_requested_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_refresh: Option<Timestamp>,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for AppState {
     fn default() -> Self {
-        AppState { version: 1, groups: vec![], prs: vec![], settings: Settings::default(), refresh_requested_at: None, last_refresh: None }
+        AppState { extra: Default::default(), version: 1, groups: vec![], prs: vec![], settings: Settings::default(), refresh_requested_at: None, last_refresh: None }
     }
 }
 
@@ -274,7 +292,7 @@ impl AppState {
                     _ => result.unchanged.push(key),
                 }
             } else {
-                self.prs.push(TrackedPr {
+                self.prs.push(TrackedPr { extra: Default::default(),
                     key: key.clone(),
                     url: link.url(),
                     repo: link.repo(),
@@ -402,7 +420,7 @@ impl AppState {
             return Some(found.id.clone());
         }
         let id = uuid::Uuid::new_v4().to_string().to_uppercase();
-        self.groups.push(Group { id: id.clone(), name: clean.to_string(), collapsed: false });
+        self.groups.push(Group { extra: Default::default(), id: id.clone(), name: clean.to_string(), collapsed: false });
         Some(id)
     }
 

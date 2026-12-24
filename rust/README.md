@@ -2,6 +2,8 @@
 
 pr2bar for Linux, and later macOS and Windows. To try it on a Mac, see [macOS](../README.md#macos).
 
+<img src="../docs/screenshot-linux.png" alt="pr2bar's window on Linux, in the Adwaita theme" width="390">
+
 | Crate | What |
 | --- | --- |
 | `pr2bar-core` | The list on disk, pull request links, coding agent sessions, the MCP server, and the Bitbucket, GitHub and GitLab clients. |
