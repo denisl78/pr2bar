@@ -89,6 +89,38 @@ impl Release {
         }
         None
     }
+
+    /// The command that updates pr2bar on this computer, if it uses apt or dnf.
+    pub fn update_command(&self) -> Option<String> {
+        let exists = |path: &str| std::path::Path::new(path).exists();
+        let has = |tool: &str| exists(&format!("/usr/bin/{tool}")) || exists(&format!("/bin/{tool}"));
+        let system = if has("dpkg") && has("apt") {
+            System::Apt { repository: exists("/etc/apt/sources.list.d/pr2bar.sources") }
+        } else if has("dnf") {
+            System::Dnf { repository: exists("/etc/yum.repos.d/pr2bar.repo") }
+        } else {
+            return None;
+        };
+        Some(update_command(system))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum System {
+    /// Whether pr2bar's package repository is set up, so that new versions come with the system's updates.
+    Apt { repository: bool },
+    Dnf { repository: bool },
+}
+
+/// Without the repository, the command sets it up first, so that the next versions come by themselves.
+fn update_command(system: System) -> String {
+    let site = "https://denisl78.github.io/pr2bar";
+    match system {
+        System::Apt { repository: true } => "sudo apt update && sudo apt install pr2bar".into(),
+        System::Apt { repository: false } => format!("sudo wget -P /etc/apt/sources.list.d {site}/pr2bar.sources && sudo apt update && sudo apt install pr2bar"),
+        System::Dnf { repository: true } => "sudo dnf upgrade --refresh pr2bar".into(),
+        System::Dnf { repository: false } => format!("sudo dnf config-manager addrepo --from-repofile={site}/pr2bar.repo && sudo dnf upgrade --refresh pr2bar"),
+    }
 }
 
 #[cfg(test)]
@@ -101,6 +133,14 @@ mod tests {
         let newer: Vec<bool> = ["1.6.0", "1.6.1", "1.10.0", "2.0.0", "1.5.9"].iter().map(|v| Release::new(&format!("v{v}")).unwrap().is_newer("1.6.0")).collect();
         assert_eq!(newer, [false, true, true, true, false]);
         assert!(Release::new("v2.3.0").unwrap().is_newer("2.2.1"));
+    }
+
+    #[test]
+    fn update_commands() {
+        assert_eq!(update_command(System::Apt { repository: true }), "sudo apt update && sudo apt install pr2bar");
+        assert!(update_command(System::Apt { repository: false }).starts_with("sudo wget -P /etc/apt/sources.list.d https://denisl78.github.io/pr2bar/pr2bar.sources && "));
+        assert_eq!(update_command(System::Dnf { repository: true }), "sudo dnf upgrade --refresh pr2bar");
+        assert!(update_command(System::Dnf { repository: false }).contains("addrepo --from-repofile=https://denisl78.github.io/pr2bar/pr2bar.repo && "));
     }
 
     #[test]

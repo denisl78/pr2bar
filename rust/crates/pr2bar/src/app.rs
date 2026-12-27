@@ -739,7 +739,7 @@ fn push(app: &AppHandle) {
     let outdated = ui(&shared).outdated_agents.as_ref().map(|(count, names)| json!({"count": count, "names": names}));
     let installed = ui(&shared).installed_version.clone();
     // Once the new version is installed, only restarting is left: the note about it replaces the one about the release.
-    let update = ui(&shared).release.as_ref().filter(|_| installed.is_none()).map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null}));
+    let update = ui(&shared).release.as_ref().filter(|_| installed.is_none()).map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null, "command": r.update_command()}));
     let (issues, issue_problems) = {
         let d = discovery(&shared);
         (d.saved.issues.clone(), d.issue_problems.clone())
@@ -1062,6 +1062,11 @@ fn message(app: AppHandle, body: Value) {
                 // The package for this system, or the release page to choose one.
                 let url = release.package_for_this_system().map(str::to_string).unwrap_or_else(|| release.page());
                 open_link(&app, &url);
+            }
+        }
+        "copyUpdateCommand" => {
+            if let Some(command) = ui(&shared(&app)).release.as_ref().and_then(|r| r.update_command()) {
+                copy(&app, &command, "Copied. Paste it in a terminal.");
             }
         }
         "saveJira" => save_jira(&app, text("site"), text("email"), text("token")),

@@ -31,6 +31,16 @@ Ubuntu 22.04, Debian 12 and Fedora 41, or later. New versions come with your sys
     sudo dnf install pr2bar
 
 Then open pr2bar from the menu. On GNOME outside Ubuntu, the icon needs an extension.
+
+To update, when pr2bar says a new version is available (Settings shows the command for your system, with Copy):
+
+    # Ubuntu, Debian
+    sudo apt update && sudo apt install pr2bar
+    # Fedora
+    sudo dnf upgrade --refresh pr2bar
+
+Installed from a single package instead? Add the repository with the first line of the install above, then update.
+pr2bar then offers Restart, to switch to the new version.
 [Install on Linux](rust/README.md#1-install-on-linux) has that, Fedora 40, single packages, and building from source.
 
 ### macOS
