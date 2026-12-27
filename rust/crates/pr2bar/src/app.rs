@@ -62,7 +62,7 @@ struct Prefs {
     find_days: u32,
     /// Take merged ones out of the list. Before keep_merged, the only choice: true for "after an hour", false for "never".
     clean_merged: bool,
-    /// How long merged ones stay in the list.
+    /// How long merged and closed ones stay in the list.
     keep_merged: Option<KeepMerged>,
     scope_note_off: bool,
     /// How pull requests are ordered in a group: "status", or "recent" for the most recently changed first.
@@ -568,11 +568,11 @@ pub(crate) fn refresh(app: &AppHandle, only_new: bool) {
     push(app);
     let app = app.clone();
     std::thread::spawn(move || {
-        // The ones merged long enough ago, or whose group is through: each shows as merged for a while first.
+        // The ones merged or closed long enough ago, or whose group is through: each shows as such for a while first.
         let (keep, at) = (prefs(&shared).keep_merged(), now());
         let leaving = move |s: &AppState| match keep {
             KeepMerged::Hours(0) => vec![],
-            KeepMerged::Hours(hours) => s.merged_before(at - f64::from(hours) * 3600.0),
+            KeepMerged::Hours(hours) => s.finished_before(at - f64::from(hours) * 3600.0),
             KeepMerged::Rule(GroupRule::Group) => s.done(),
         };
         if !only_new && !leaving(&state(&app)).is_empty() {
@@ -1178,6 +1178,7 @@ fn message(app: AppHandle, body: Value) {
             let head = body.get("head").and_then(Value::as_str).map(str::to_string);
             merge(&app, text("key"), head, text("target"));
         }
+        "decline" => decline(&app, text("key")),
         "updateBranch" => {
             let head = body.get("head").and_then(Value::as_str).map(str::to_string);
             update_branch(&app, text("key"), head, text("target"));
@@ -1263,6 +1264,20 @@ fn merge(app: &AppHandle, key: String, head: Option<String>, target: String) {
         }
         list_changed(&app);
         run_js(&app, &format!("app.mergeResult({}, {}, {needs_scope})", js(&key), js(problem)));
+    });
+}
+
+/// Declines a pull request after the user confirmed it, then tells the page how it went.
+fn decline(app: &AppHandle, key: String) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shared = shared(&app);
+        let problem = shared.refresher.decline(&shared.store, &key).unwrap_or_else(|_| Some("Couldn't save the list".into()));
+        if problem.is_none() {
+            toast(&app, "Closed", false);
+        }
+        list_changed(&app);
+        run_js(&app, &format!("app.mergeResult({}, {}, false)", js(&key), js(problem)));
     });
 }
 

@@ -122,6 +122,25 @@ impl Client {
     // Merging
 
     /// Merges with the settings of the merge request, such as squashing and deleting the branch.
+    pub(crate) fn gitlab_decline(&self, link: &PrLink) -> Result<()> {
+        let mr = self.get(&self.gitlab_url(link), &link.host, None)?;
+        // By number: the project may have moved since the link was made, and a change never follows a redirect.
+        let id = int(&mr["project_id"]).ok_or(ServiceError::BadAnswer)?;
+        let url = format!("{}/v4/projects/{id}/merge_requests/{}", self.gitlab_root(&link.host), link.number);
+        let cred = self.credentials(&link.host)?;
+        let request = self.authorized(self.write().put(url), &cred).timeout(Duration::from_secs(30)).json(&json!({"state_event": "close"}));
+        let Ok(response) = request.send() else { return Err(ServiceError::DeclineUnclear) };
+        let Answer { code, json, .. } = read_answer(response);
+        match code {
+            200..=299 => Ok(()),
+            403 if json["error"].as_str() == Some("insufficient_scope") => Err(ServiceError::DeclineRefused("the token needs the api scope".into())),
+            401 | 403 => Err(ServiceError::DeclineRefused("you may not be allowed to close it".into())),
+            429 => Err(ServiceError::DeclineRefused("too many requests, try again later".into())),
+            400..=499 => Err(ServiceError::DeclineRefused(json["message"].as_str().map_or_else(|| format!("error {code}"), str::to_string))),
+            _ => Err(ServiceError::DeclineUnclear),
+        }
+    }
+
     pub(crate) fn gitlab_merge(&self, link: &PrLink, head: Option<&str>) -> Result<MergeAnswer> {
         let mr = self.get(&self.gitlab_url(link), &link.host, None)?;
         // By number: the project may have moved since the link was made, and a merge never follows a redirect.

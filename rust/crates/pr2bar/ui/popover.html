@@ -174,6 +174,8 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 .btn { height: 25px; padding: 0 11px; border-radius: 6px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
 .btn:hover { background: var(--hover); }
 .btn.go { background: var(--focus); color: var(--on-focus, #fff); box-shadow: none; }
+.btn.stop { background: var(--conflict); color: #fff; box-shadow: none; }
+.link.stop { color: var(--conflict); }
 @media (prefers-color-scheme: dark) { .btn.go { color: #0b1a2b; } }
 .btn:disabled { opacity: .5; }
 .link { color: var(--focus); } .link:hover { text-decoration: underline; }
@@ -278,7 +280,7 @@ let model = { groups: [], prs: [], settings: {}, connections: [] };
 let target = "";                       // group that pasted links go to
 const expanded = new Set();
 let asking = null;                     // the merge waiting for its second click
-const merging = new Set(), updating = new Set(), mergeProblem = {};
+const merging = new Set(), updating = new Set(), declining = new Set(), mergeProblem = {};
 let renaming = null, inSettings = false, naming = false;
 let query = "", adding = false;   // the filter, and whether the row to add pull requests is open
 let tab = "mine", choosing = false, authorOpen = true;   // the two lists on the main page
@@ -383,6 +385,16 @@ function askUpdate(p) {
   render();
   document.querySelector(".confirm .btn")?.focus({ focusVisible: false });
 }
+// Declining, or closing on GitHub and GitLab, ends it without merging. Asked twice too.
+// One word for all: Bitbucket calls it declining.
+const declineWord = () => "Close";
+const canDecline = p => !!p.snapshot && !isOver(p) && !p.error && !merging.has(p.key) && !updating.has(p.key) && !declining.has(p.key);
+function askDecline(p) {
+  delete mergeProblem[p.key];
+  asking = { key: p.key, decline: true, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch };
+  render();
+  document.querySelector(".confirm .btn")?.focus({ focusVisible: false });
+}
 function askMerge(p) {
   delete mergeProblem[p.key];
   asking = { key: p.key, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch, how: p.snapshot.mergeMethod };
@@ -393,6 +405,11 @@ const HOW = { squash: "Squash and merge into", rebase: "Rebase and merge into", 
 function mergeArea(p) {
   if (merging.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Merging"));
   if (updating.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Updating"));
+  if (declining.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Closing"));
+  if (asking?.key === p.key && asking.decline) return h("div", { class: "confirm", role: "group", "aria-label": `Confirm ${declineWord(p).toLowerCase()}` },
+    h("span", { class: "q", title: `${labelOf(p)} ends without being merged${serviceOf(p) === "bitbucket" ? ": Bitbucket declines it" : ""}. ${p.host === "bitbucket.org" ? "Bitbucket Cloud can't reopen it." : "It can be reopened later."}` }, `${declineWord(p)} ${labelOf(p)}?`),
+    h("button", { class: "btn", onclick: () => { asking = null; render(); } }, "Cancel"),
+    h("button", { class: "btn stop", onclick: () => { const a = asking; asking = null; declining.add(a.key); send("decline", { key: a.key }); render(); } }, declineWord(p)));
   if (asking?.key === p.key && asking.update) {
     const branch = p.snapshot.sourceBranch, q = asking.update === "rebase" ? `Rebase ${branch} onto ${asking.target}?` : `Merge ${asking.target} into ${branch}?`;
     return h("div", { class: "confirm", role: "group", "aria-label": "Confirm update" },
@@ -426,6 +443,7 @@ function details(p) {
     h("div", { class: "meta", style: s?.checks?.length || commentRows(p) || afterRow(p) ? "" : "border:0;padding:0;margin:0" },
       h("span", { class: "branch", title: s ? `${s.sourceBranch} into ${s.targetBranch}, by ${s.author}` : "" }, s ? `${s.sourceBranch} into ${s.targetBranch}, ${s.author}` : "No details yet"),
       groupSelect(p.groupID || "", v => send("move", { keys: [p.key], groupID: v }), "Group")),
+    canDecline(p) && h("div", { class: "meta" }, h("span", {}), h("button", { class: "link stop", onclick: () => askDecline(p) }, `${declineWord(p)} ${serviceOf(p) === "gitlab" ? "merge" : "pull"} request`)),
     p.session && h("div", { class: "sess" },
       sessionApp(p) && h("button", { class: "link", onclick: () => send("openSession", { key: p.key }) }, `Open session in ${sessionApp(p)}`),
       p.session.claudeSession && h("button", { class: "link", onclick: () => send("copyResume", { key: p.key }) }, "Copy resume command")));
@@ -508,7 +526,7 @@ function render() {
   if (inSettings) return;
   // Withdraw the question if the pull request changed while it was open.
   const asked = asking && model.prs.find(p => p.key === asking.key);
-  if (asking && !(asked && (asking.update ? canUpdate(asked) && asked.snapshot.update === asking.update : canMerge(asked)) && (asked.snapshot.head ?? null) === asking.head && asked.snapshot.targetBranch === asking.target)) asking = null;
+  if (asking && !(asked && (asking.decline ? canDecline(asked) : asking.update ? canUpdate(asked) && asked.snapshot.update === asking.update : canMerge(asked)) && (asked.snapshot.head ?? null) === asking.head && asked.snapshot.targetBranch === asking.target)) asking = null;
   const typing = ["paste", "filter"].find(id => document.activeElement === $(id)), top = $("scroll").scrollTop;
   if (target && !model.groups.some(g => g.id === target)) target = "";
   if (!naming) {
@@ -896,7 +914,7 @@ function renderSettings() {
       h("label", { class: "opt", title: "Inside each group. One that waits for another always comes right after it." }, h("span", {}, "Order pull requests"),
         h("select", { onchange: e => send("setOrder", { order: e.target.value }) },
           [["status", "By status"], ["recent", "Most recently changed first"]].map(([v, t]) => h("option", { value: v, selected: v === (model.order || "status") }, t)))),
-      h("label", { class: "opt", title: "Then they leave the list at the next check. A group is through once each of it is merged or declined." }, h("span", {}, "Keep merged ones"),
+      h("label", { class: "opt", title: "Then they leave the list at the next check. A group is through once each of it is merged or closed." }, h("span", {}, "Keep merged and closed ones"),
         h("select", { onchange: e => send("setKeepMerged", { keep: e.target.value === "group" ? "group" : +e.target.value }) },
           [[1, "For 1 hour"], [24, "For 1 day"], [168, "For 1 week"], ["group", "Until their group is through"], [0, "Until I remove them"]].map(([v, t]) => h("option", { value: v, selected: v === (model.find?.keepMerged ?? 1) }, t)))),
       toggle("Notify me when a status changes", st.notifications, "setNotifications"),
@@ -936,7 +954,7 @@ const app = {
     if (inSettings) renderSettings();
   },
   mergeResult(key, problem, scope) {
-    merging.delete(key); updating.delete(key);
+    merging.delete(key); updating.delete(key); declining.delete(key);
     if (problem) mergeProblem[key] = { text: problem, scope };
     if (!renaming) render();
   },

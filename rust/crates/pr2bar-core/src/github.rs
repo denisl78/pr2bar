@@ -63,6 +63,8 @@ const ENQUEUE: &str = "mutation($id: ID!, $head: GitObjectID) { enqueuePullReque
 /// With a merge, not a rebase: that would rewrite commits the user has on their computer.
 const UPDATE: &str = "mutation($id: ID!, $head: GitObjectID) { updatePullRequestBranch(input: { pullRequestId: $id, expectedHeadOid: $head, updateMethod: MERGE }) { pullRequest { headRefOid } } }";
 
+const CLOSE: &str = "mutation($id: ID!) { closePullRequest(input: { pullRequestId: $id }) { pullRequest { state } } }";
+
 impl Client {
     fn github_root(&self, host: &str, graphql: bool) -> String {
         if let Some(base) = &self.base_override {
@@ -225,6 +227,22 @@ impl Client {
             429 => Err(ServiceError::MergeRefused("too many requests, try again later".into())),
             400..=499 => Err(ServiceError::MergeRefused(reason.unwrap_or_else(|| format!("error {code}")))),
             _ => Err(ServiceError::MergeUnclear),
+        }
+    }
+
+    pub(crate) fn github_decline(&self, link: &PrLink) -> Result<()> {
+        let (repo, _) = self.github_pr(link)?;
+        let id = repo["pullRequest"]["id"].as_str().ok_or(ServiceError::BadAnswer)?;
+        match self.graphql(CLOSE, json!({"id": id}), &link.host, None, |_| {}) {
+            Err(ServiceError::Offline | ServiceError::Server(_) | ServiceError::BadAnswer) => Err(ServiceError::DeclineUnclear),
+            Err(e) => Err(e),
+            Ok((_, errors)) => match errors.first() {
+                None => Ok(()),
+                Some(e) if ["FORBIDDEN", "INSUFFICIENT_SCOPES"].contains(&e["type"].as_str().unwrap_or("")) => {
+                    Err(ServiceError::DeclineRefused("the token needs the repo scope, or you may not have write access".into()))
+                }
+                Some(e) => Err(ServiceError::DeclineRefused(e["message"].as_str().unwrap_or("no reason given").into())),
+            },
         }
     }
 

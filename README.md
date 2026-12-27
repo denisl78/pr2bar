@@ -85,8 +85,8 @@ Open the app, then Settings (the sliders icon).
 
 **Bitbucket Cloud:** create an API token *with scopes* at
 https://id.atlassian.com/manage-profile/security/api-tokens, choose Bitbucket, and tick
-`read:pullrequest:bitbucket`, `read:repository:bitbucket` and `read:user:bitbucket`. For the Merge button, also tick
-`write:pullrequest:bitbucket`. Enter your Atlassian email and the token.
+`read:pullrequest:bitbucket`, `read:repository:bitbucket` and `read:user:bitbucket`. For the Merge and Close buttons,
+also tick `write:pullrequest:bitbucket`. Enter your Atlassian email and the token.
 
 The user permission is how pr2bar knows which pull requests are yours. Without it, everything works except finding them
 and showing new comments. A token's permissions can't be changed later: if yours doesn't have it, create a new one.
@@ -110,8 +110,9 @@ pr2bar uses the token only to read pull requests, and to merge when you confirm.
   sign-on, click Configure SSO next to the new token and authorize it.
 - **Fine-grained:** create it under
   [Fine-grained tokens](https://github.com/settings/personal-access-tokens/new) with read access to Pull requests, Commit
-  statuses and Contents. For the Merge button, give Contents write access. pr2bar can then tell you that a pull request is
-  blocked, but not always by which check. Some organizations have to approve these tokens first.
+  statuses and Contents. For the Merge button, give Contents write access, and for Close, Pull requests write access.
+  pr2bar can then tell you that a pull request is blocked, but not always by which check. Some organizations have to
+  approve these tokens first.
 - **GitHub Enterprise:** paste any pull request link from your server first. Settings then shows a field for that server.
 
 ## Connect GitLab
@@ -161,13 +162,15 @@ If it doesn't connect:
   the pull request changed. Bitbucket uses the repository's default merge strategy. GitHub uses the method you used last
   there, or the repository's default, and the confirmation says which. GitLab uses the project's merge method, and
   squashes if the merge request says so. Branches with a merge queue use the queue.
+- To end a pull request without merging it, open its merge checks with the arrow and click **Close pull request**,
+  then confirm. On Bitbucket that declines it, and Bitbucket Cloud can't reopen it later.
 - When the rules want a branch to be up to date and it is behind, hover over it and click **Update**, then confirm. On GitHub
   this merges the target branch into it. On GitLab it rebases the branch, which rewrites its commits. The checks run again,
   and you get a notification when it's ready to merge. If you have the branch on your computer, pull it before you continue
   working. Bitbucket has no button for this.
-- Merged pull requests stay in the list for an hour, then leave it at the next check, in a group or not. To keep them
-  for a day or a week, until each one of their group is merged or declined, or until you remove them, change
-  **Keep merged ones** in Settings.
+- Merged and closed pull requests stay in the list for an hour, then leave it at the next check, in a group or not. To
+  keep them for a day or a week, until each one of their group is merged or closed, or until you remove them, change
+  **Keep merged and closed ones** in Settings.
 - The number on the panel icon is how many are ready to merge.
 - A speech bubble shows how many comments you haven't read. Click it to go to the first one. See [Comments](#comments).
 
