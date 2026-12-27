@@ -896,7 +896,8 @@ fn message(app: AppHandle, body: Value) {
         }
         "undo" if ui(&shared(&app)).undo_found.is_some() => {
             let shared = shared(&app);
-            match ui(&shared).undo_found.take() {
+            let undo = ui(&shared).undo_found.take();
+            match undo {
                 Some(UndoFound::Ignored(keys)) => discovery(&shared).offer_again(&keys),
                 Some(UndoFound::Hidden(keys)) => discovery(&shared).unhide(&keys),
                 None => {}
@@ -1067,7 +1068,9 @@ fn message(app: AppHandle, body: Value) {
             }
         }
         "copyUpdateCommand" => {
-            if let Some(command) = ui(&shared(&app)).release.as_ref().and_then(|r| r.update_command()) {
+            // Taken out first: `copy` shows a toast, which needs the same lock.
+            let command = ui(&shared(&app)).release.as_ref().and_then(|r| r.update_command());
+            if let Some(command) = command {
                 copy(&app, &command, "Copied. Paste it in a terminal.");
             }
         }
