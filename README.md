@@ -230,7 +230,7 @@ In Settings, copy the Claude Code command or the JSON config for other tools. It
     claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp                                  # Linux, from source
     claude mcp add --scope user pr2bar -- /Applications/pr2bar.app/Contents/MacOS/pr2bar --mcp  # macOS
 
-Tools: `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
+Tools: `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`, `list_comments`.
 The server only edits the list. It can't read your tokens or change anything on Bitbucket, GitHub or GitLab.
 
 ### Get back to the session behind a pull request

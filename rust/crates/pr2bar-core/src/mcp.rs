@@ -184,6 +184,7 @@ impl McpServer {
             "remove_group" => self.remove_group(args),
             "clear_merged" => self.clear_merged(args),
             "refresh_prs" => self.refresh_prs(args),
+            "list_comments" => self.list_comments(args),
             _ => return None,
         };
         Some(result)
@@ -195,6 +196,58 @@ impl McpServer {
         let state = self.store.read()?;
         let group = group_arg(&state, args, "group")?;
         Ok(self.describe(&state, group.as_ref(), &string(args, "status"), None))
+    }
+
+    /// Comments by other people that the app has read, the newest last. The user's own and bots' aren't kept.
+    fn list_comments(&self, args: &Object) -> Result<Value, ToolError> {
+        let state = self.store.read()?;
+        let group = group_arg(&state, args, "group")?;
+        let given = match args.get("links") {
+            None => vec![],
+            Some(_) => refs(args)?,
+        };
+        let (keys, missing) = tracked(&state, &given);
+        let which = string(args, "which");
+        let mut prs = vec![];
+        for pr in &state.prs {
+            if (!given.is_empty() && !keys.contains(&pr.key)) || group.as_ref().is_some_and(|g| pr.group_id.as_deref() != Some(&g.id)) {
+                continue;
+            }
+            let unread = pr.unread();
+            let comments: Vec<Value> = pr
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.comments.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|c| (c, unread.iter().any(|u| std::ptr::eq(u, c))))
+                .filter(|(c, new)| match which.as_str() {
+                    "unread" => *new,
+                    "unresolved" => c.open == Some(true),
+                    _ => true,
+                })
+                .map(|(c, new)| {
+                    let mut item = json!({"author": c.author, "at": utc(c.at), "text": c.text, "url": c.url, "unread": new});
+                    if let Some(open) = c.open {
+                        item["unresolved"] = open.into();
+                    }
+                    item
+                })
+                .collect();
+            if comments.is_empty() && given.is_empty() {
+                continue;
+            }
+            let title = pr.snapshot.as_ref().map(|s| s.title.clone());
+            prs.push(json!({"url": pr.url, "title": title, "comments": comments}));
+        }
+        let mut out = json!({"prs": prs});
+        if !missing.is_empty() {
+            out["not_tracked"] = json!(missing);
+        }
+        if !self.store.app_is_running() {
+            out["note"] = "The pr2bar app isn't running, so comments may be old.".into();
+        }
+        Ok(out)
     }
 
     fn add_prs(&self, args: &Object) -> Result<Value, ToolError> {
@@ -436,6 +489,23 @@ impl McpServer {
     }
 }
 
+/// Seconds since 1970 as "2026-01-02T10:04:00Z".
+fn utc(at: f64) -> String {
+    let secs = at.max(0.0) as i64;
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
 fn text_result(result: &Value) -> Value {
     let text = serde_json::to_string_pretty(result).unwrap_or_else(|_| "{}".into());
     json!({"content": [{"type": "text", "text": text}]})
@@ -526,6 +596,12 @@ pub fn tools() -> Vec<Value> {
              &["group"], false, true),
         tool("clear_merged", "Clear merged", "Stop tracking every merged pull request, in one group or everywhere.",
              json!({"group": text("Only in this group.")}), &[], false, true),
+        tool("list_comments", "List comments",
+             "List comments by other people on tracked pull requests, oldest first, with whether each is unread in the app and, where the service tells, whether its thread is still unresolved. Each text is the start of the comment, on one line; follow its url for the whole of it. The app keeps the newest 20 per pull request, and older unresolved ones.",
+             json!({"links": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Only these pull requests. For tracked ones, repo#12 also works."},
+                    "group": text("Only this group, by name."),
+                    "which": {"type": "string", "enum": ["all", "unread", "unresolved"], "description": "Only unread or unresolved ones. Default all."}}),
+             &[], true, false),
         tool("refresh_prs", "Check now", "Ask the app to check all pull requests now, then list the results.",
              json!({"group": text("Only list this group.")}), &[], false, false),
     ]
