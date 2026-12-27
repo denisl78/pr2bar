@@ -333,6 +333,17 @@ impl AppState {
         self.prs.iter().filter(|p| merged(p) && p.group_id.as_ref().is_none_or(whole)).map(|p| p.key.clone()).collect()
     }
 
+    /// Merged ones that were merged before `cutoff`, in a group or not.
+    pub fn merged_before(&self, cutoff: Timestamp) -> Vec<String> {
+        self.prs
+            .iter()
+            .filter(|p| p.status() == Some(Status::Merged))
+            // When it changed last, which for a merged one is about when it was merged; else when it was seen merged.
+            .filter(|p| p.snapshot.as_ref().is_some_and(|s| s.updated_at.unwrap_or(s.fetched_at) <= cutoff))
+            .map(|p| p.key.clone())
+            .collect()
+    }
+
     /// Removes a group. Its pull requests are removed too, or kept without a group.
     pub fn remove_group(&mut self, id: &str, keep_prs: bool) -> Removed {
         let Some(pos) = self.groups.iter().position(|g| g.id == id) else { return Removed::default() };

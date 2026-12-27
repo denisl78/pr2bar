@@ -165,8 +165,8 @@ If it doesn't connect:
   this merges the target branch into it. On GitLab it rebases the branch, which rewrites its commits. The checks run again,
   and you get a notification when it's ready to merge. If you have the branch on your computer, pull it before you continue
   working. Bitbucket has no button for this.
-- Merged pull requests leave the list at the next check. In a group they stay until all of it is merged. To keep them, turn off
-  **Remove merged ones from the list** in Settings.
+- Merged pull requests stay in the list for an hour, then leave it at the next check, in a group or not. To keep them
+  longer, or until you remove them, change **Keep merged ones** in Settings.
 - The number on the panel icon is how many are ready to merge.
 - A speech bubble shows how many comments you haven't read. Click it to go to the first one. See [Comments](#comments).
 

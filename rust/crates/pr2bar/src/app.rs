@@ -60,8 +60,10 @@ struct Prefs {
     review_count: bool,
     /// Find only ones from the last so many days. 0 for all.
     find_days: u32,
-    /// Take merged ones out of the list.
+    /// Take merged ones out of the list. Before keep_merged, the only choice: true for "after an hour", false for "never".
     clean_merged: bool,
+    /// How many hours merged ones stay in the list. 0 for always.
+    keep_merged: Option<u32>,
     scope_note_off: bool,
     /// How pull requests are ordered in a group: "status", or "recent" for the most recently changed first.
     order: String,
@@ -78,11 +80,16 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, keep_merged: None, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
     }
 }
 
 impl Prefs {
+    /// Hours merged ones stay, 0 for always. 1 by default.
+    fn keep_merged_hours(&self) -> u32 {
+        self.keep_merged.unwrap_or(if self.clean_merged { 1 } else { 0 })
+    }
+
     fn path(store: &Store) -> std::path::PathBuf {
         store.directory.join("preferences.json")
     }
@@ -546,10 +553,12 @@ pub(crate) fn refresh(app: &AppHandle, only_new: bool) {
     push(app);
     let app = app.clone();
     std::thread::spawn(move || {
-        // The ones that an earlier check found merged, so that each shows as merged for a while.
-        if !only_new && prefs(&shared).clean_merged && !state(&app).done().is_empty() {
+        // The ones merged long enough ago: each shows as merged for a while first.
+        let hours = prefs(&shared).keep_merged_hours();
+        let cutoff = now() - f64::from(hours) * 3600.0;
+        if !only_new && hours > 0 && !state(&app).merged_before(cutoff).is_empty() {
             let _ = shared.store.edit(|s| {
-                let done = s.done();
+                let done = s.merged_before(cutoff);
                 s.remove(&done);
                 Ok::<_, std::io::Error>(())
             });
@@ -754,7 +763,7 @@ fn push(app: &AppHandle) {
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
-        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged,
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "keepMerged": p.keep_merged_hours(),
                  "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects, "jiraHidden": p.jira_hidden},
         "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira,
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
@@ -1008,13 +1017,12 @@ fn message(app: AppHandle, body: Value) {
                     "issues" => p.issues = on,
                     "issueNotify" => p.issue_notify = on,
                     "commentNotify" => p.comment_notify = on,
-                    "cleanMerged" => p.clean_merged = on,
                     _ => return,
                 }
                 p.save(&shared.store);
             }
             list_changed(&app);
-            if !["reviewNotify", "reviewCount", "commentNotify", "cleanMerged"].contains(&name.as_str()) {
+            if !["reviewNotify", "reviewCount", "commentNotify"].contains(&name.as_str()) {
                 find(&app);
             }
         }
@@ -1111,6 +1119,16 @@ fn message(app: AppHandle, body: Value) {
                 hide(&app);
                 open_link(&app, &url);
             }
+        }
+        "setKeepMerged" => {
+            let hours = body.get("hours").and_then(Value::as_u64).unwrap_or(1).min(24 * 365) as u32;
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.keep_merged = Some(hours);
+                p.save(&shared.store);
+            }
+            list_changed(&app);
         }
         "setOrder" => {
             let order = text("order");
