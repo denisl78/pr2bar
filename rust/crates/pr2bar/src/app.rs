@@ -1480,6 +1480,14 @@ fn look_for_outdated_servers(app: &AppHandle) {
     ui(&shared).next_outdated_check = now() + 60.0;
     #[cfg(target_os = "linux")]
     notice_installed_update(app);
+    // Those that can never move to this version would keep rewriting the list in their old way: they are ended.
+    let ended = pr2bar_core::outdated::end_stranded();
+    if !ended.is_empty() {
+        let n: usize = ended.values().sum();
+        let which = pr2bar_core::outdated::describe(&ended);
+        let them = if n == 1 { "an old pr2bar MCP server" } else { "old pr2bar MCP servers" };
+        toast(app, &format!("Stopped {them} of {which}. Reconnect pr2bar there to use this version (in Claude Code: /mcp)."), false);
+    }
     let current = std::env::current_exe().map(|p| p.display().to_string().trim_end_matches(" (deleted)").to_string()).unwrap_or_default();
     let found = pr2bar_core::outdated::servers(&current);
     let count: usize = found.values().sum();
