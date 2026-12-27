@@ -80,7 +80,7 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, keep_merged: None, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, keep_merged: None, scope_note_off: false, order: "recent".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
     }
 }
 
@@ -883,6 +883,15 @@ fn message(app: AppHandle, body: Value) {
                 mark_read(&app, &pr.key);
             }
         }
+        "openBuild" => {
+            // By its place in what was last read, so the page can't ask for any other address.
+            let n = body.get("n").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+            let url = pr_url(&text("key")).and_then(|p| p.snapshot?.build_runs.get(n)?.url.clone());
+            if let Some(url) = url {
+                hide(&app);
+                open_link(&app, &url);
+            }
+        }
         "openComments" => {
             if let Some(pr) = pr_url(&text("key")) {
                 hide(&app);
@@ -918,7 +927,8 @@ fn message(app: AppHandle, body: Value) {
                     .filter(|p| p.status() == Some(Status::Merged) && (id.is_empty() || p.group_id.as_deref() == Some(&id)))
                     .map(|p| p.key.clone())
                     .collect();
-                s.remove(&merged)
+                // A group this leaves empty goes too; Undo brings it back.
+                s.remove_finished(&merged)
             });
             removed(&app, gone);
         }

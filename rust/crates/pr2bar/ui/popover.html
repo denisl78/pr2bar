@@ -112,6 +112,10 @@ svg { display: block; flex: none; }
 .check .lab { flex: none; max-width: 60%; }
 .check .det { flex: 1; text-align: right; color: var(--second); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .check.bad .det { color: var(--text); }
+.builds { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+button.check.build { width: 100%; text-align: left; border-radius: 4px; }
+button.check.build:hover { background: var(--hover); }
+button.check.build .lab { text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 2px; }
 .meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; padding-top: 7px; border-top: 1px solid var(--line); color: var(--second); font-size: 11.5px; }
 .meta .branch { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
 .meta select { max-width: 150px; }
@@ -292,7 +296,8 @@ const SERVICE = { bitbucket: "Bitbucket", github: "GitHub", gitlab: "GitLab" };
 const serviceOf = p => /\/pull\/\d+$/.test(p.url) ? "github" : /\/merge_requests\/\d+$/.test(p.url) ? "gitlab" : "bitbucket";
 const nameOf = p => statusOf(p) === "declined" && serviceOf(p) !== "bitbucket" ? "Closed" : NAME[statusOf(p)];
 const labelOf = p => `${p.repo.split("/").pop()} #${p.number}`;
-const realStatus = p => p.snapshot?.status || "unknown";
+// One the service says isn't there any more shows no status: what it had is no longer true.
+const realStatus = p => p.missingSince ? "unknown" : p.snapshot?.status || "unknown";
 const isOver = p => ["merged", "declined"].includes(realStatus(p));
 // Merge order: the pull request this one still waits for.
 function blockerOf(p) {
@@ -308,7 +313,7 @@ const updatedOf = p => p.snapshot?.updatedAt || 0;
 const byRecent = (a, b) => isOver(a) - isOver(b) || updatedOf(b) - updatedOf(a) || a.addedAt - b.addedAt;
 const byStatus = (a, b) => ORDER[statusOf(a)] - ORDER[statusOf(b)] || a.addedAt - b.addedAt;
 function inGroup(id) {
-  const prs = model.prs.filter(p => (p.groupID || "") === id).sort(model.order === "recent" ? byRecent : byStatus);
+  const prs = model.prs.filter(p => (p.groupID || "") === id).sort(model.order === "status" ? byStatus : byRecent);
   // One that waits comes right after the one it waits for.
   const out = [], put = p => { if (out.includes(p)) return; out.push(p); prs.filter(o => blockerOf(o) === p).forEach(put); };
   prs.filter(p => !prs.includes(blockerOf(p))).forEach(put);
@@ -345,6 +350,19 @@ function talkButton(p) {
   return last && h("button", { class: unread.length ? "talk" : "talk quiet", title: `${label}\n${last.author}: ${last.text}`, "aria-label": `${label}, the last by ${last.author}. Open`,
     onclick: () => send("openComments", { key: p.key }) }, I.talk(), shown.length >= 20 ? "20+" : String(shown.length));
 }
+// Each build of the newest commit, failed ones first. A click opens it on the build server.
+const BUILD_ORDER = { fail: 0, pending: 1, unknown: 2, pass: 3, skipped: 4 };
+const BUILD_WORD = { fail: "Failed", pending: "Running", unknown: "Unknown", pass: "Passed", skipped: "Skipped" };
+function buildRows(p) {
+  const runs = (p.snapshot?.buildRuns || []).map((b, n) => [b, n]).sort((a, b) => BUILD_ORDER[a[0].state] - BUILD_ORDER[b[0].state]);
+  if (!runs.length || isOver(p)) return null;
+  return h("div", { class: "builds" }, runs.map(([b, n]) => {
+    const parts = [svg(12, 12, CHECK[b.state][1], CHECK[b.state][0]), h("span", { class: "lab", dir: "auto" }, b.name), h("span", { class: "det" }, BUILD_WORD[b.state])];
+    return b.url
+      ? h("button", { class: "check build" + (b.state === "fail" ? " bad" : ""), title: `Open ${b.name}`, onclick: () => send("openBuild", { key: p.key, n }) }, ...parts)
+      : h("div", { class: "check build" + (b.state === "fail" ? " bad" : "") }, ...parts);
+  }));
+}
 function commentRows(p) {
   const unread = unreadOf(p), open = unresolvedOf(p).filter(c => !unread.includes(c));
   const rows = [...open.map(c => [c, false]), ...unread.map(c => [c, true])].sort((a, b) => a[0].at - b[0].at).slice(-3);
@@ -355,7 +373,7 @@ function commentRows(p) {
 
 function prRow(p) {
   const s = p.snapshot, status = statusOf(p), open = expanded.has(p.key);
-  const why = p.error || (status === "waiting" ? waitText(blockerOf(p)) : s ? s.summary : "Checking");
+  const why = (p.error && p.missingSince ? `${p.error}. Gone if it stays so for a day` : p.error) || (status === "waiting" ? waitText(blockerOf(p)) : s ? s.summary : "Checking");
   const repo = p.repo.split("/").pop();
   const row = h("div", { class: "row", draggable: "true",
       ondragstart: e => { e.dataTransfer.setData("text/plain", p.url); e.dataTransfer.setData("application/x-pr", p.key); e.dataTransfer.effectAllowed = "copyMove"; } },
@@ -440,6 +458,7 @@ function details(p) {
     (s?.checks || []).map(c => h("div", { class: "check" + (c.state === "fail" ? " bad" : "") },
       svg(12, 12, CHECK[c.state][1], c.state === "fail" && !c.blocking ? "blocked" : CHECK[c.state][0]),
       h("span", { class: "lab", dir: "auto" }, c.label), h("span", { class: "det", dir: "auto" }, c.detail || ""))),
+    buildRows(p),
     commentRows(p),
     afterRow(p),
     h("div", { class: "meta", style: s?.checks?.length || commentRows(p) || afterRow(p) ? "" : "border:0;padding:0;margin:0" },
@@ -504,7 +523,9 @@ function section(id, group) {
 const ownerOf = p => p.repo.split("/").slice(0, -1).join("/") || p.repo;
 function ownerRows(prs) {
   const keyOf = p => `${p.host} ${ownerOf(p)}`, nameIn = k => k.slice(k.indexOf(" ") + 1);
-  const keys = [...new Set(prs.map(keyOf))].sort((a, b) => nameIn(a).localeCompare(nameIn(b)) || a.localeCompare(b));
+  // By name, or by their most recently changed pull request when the list is ordered that way.
+  const newest = k => Math.max(0, ...prs.filter(p => keyOf(p) === k && !isOver(p)).map(updatedOf));
+  const keys = [...new Set(prs.map(keyOf))].sort((a, b) => (model.order === "status" ? 0 : newest(b) - newest(a)) || nameIn(a).localeCompare(nameIn(b)) || a.localeCompare(b));
   if (keys.length < 2) return prs.map(prRow);
   // The same name on two services gets the service's name too.
   const named = name => keys.filter(k => nameIn(k) === name).length > 1;
@@ -562,7 +583,10 @@ function render() {
   else if (!model.prs.length && !model.groups.length) {
     list.replaceChildren(...foundList(), h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Click Add PR/MR, or copy one or more pull request links and press ⌘V here. Bitbucket, GitHub and GitLab are supported."));
   } else {
-    const ids = [...model.groups.map(g => g.id), ...(inGroup("").length ? [""] : [])].filter(id => !query || inGroup(id).some(prFits));
+    // Ordered by recent, groups come by their most recently changed open pull request; No group comes last.
+    const latest = id => Math.max(0, ...inGroup(id).filter(p => !isOver(p)).map(updatedOf));
+    const groups = model.order === "status" ? model.groups : [...model.groups].sort((a, b) => latest(b.id) - latest(a.id));
+    const ids = [...groups.map(g => g.id), ...(inGroup("").length ? [""] : [])].filter(id => !query || inGroup(id).some(prFits));
     const sections = ids.map(id => section(id, model.groups.find(g => g.id === id) || null));
     list.replaceChildren(...foundList(), ...sections, ...(query && !sections.length ? [noMatch()] : []));
   }
@@ -932,7 +956,7 @@ function renderSettings() {
         [[60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"]].map(([v, t]) => h("option", { value: v, selected: v === st.intervalSeconds }, t)))),
       h("label", { class: "opt", title: "Inside each group. One that waits for another always comes right after it." }, h("span", {}, "Order pull requests"),
         h("select", { onchange: e => send("setOrder", { order: e.target.value }) },
-          [["status", "By status"], ["recent", "Most recently changed first"]].map(([v, t]) => h("option", { value: v, selected: v === (model.order || "status") }, t)))),
+          [["status", "By status"], ["recent", "Most recently changed first"]].map(([v, t]) => h("option", { value: v, selected: v === (model.order || "recent") }, t)))),
       h("label", { class: "opt", title: "Then they leave the list at the next check. A group is through once each of it is merged or closed." }, h("span", {}, "Keep merged and closed ones"),
         h("select", { onchange: e => send("setKeepMerged", { keep: e.target.value === "group" ? "group" : +e.target.value }) },
           [[1, "For 1 hour"], [24, "For 1 day"], [168, "For 1 week"], ["group", "Until their group is through"], [0, "Until I remove them"]].map(([v, t]) => h("option", { value: v, selected: v === (model.find?.keepMerged ?? 1) }, t)))),

@@ -390,8 +390,13 @@ impl McpServer {
                 .filter(|p| g.as_ref().is_none_or(|g| p.group_id.as_deref() == Some(&g.id)))
                 .map(|p| p.key.clone())
                 .collect();
-            let gone = state.remove(&keys);
-            Ok(json!({"removed": gone.prs.iter().map(|p| &p.url).collect::<Vec<_>>()}))
+            // A group this leaves empty goes too.
+            let gone = state.remove_finished(&keys);
+            let mut out = json!({"removed": gone.prs.iter().map(|p| &p.url).collect::<Vec<_>>()});
+            if !gone.groups.is_empty() {
+                out["removed_groups"] = json!(gone.groups.iter().map(|g| &g.name).collect::<Vec<_>>());
+            }
+            Ok(out)
         })
     }
 
@@ -470,6 +475,20 @@ impl McpServer {
                     })
                     .collect();
                 out["checks"] = checks.into();
+            }
+            if !s.build_runs.is_empty() {
+                let builds: Vec<Value> = s
+                    .build_runs
+                    .iter()
+                    .map(|b| {
+                        let mut item = json!({"name": b.name, "state": b.state.as_str()});
+                        if let Some(url) = &b.url {
+                            item["url"] = url.clone().into();
+                        }
+                        item
+                    })
+                    .collect();
+                out["builds"] = builds.into();
             }
         } else if pr.error.is_none() {
             out["status"] = "not checked yet".into();
@@ -594,7 +613,7 @@ pub fn tools() -> Vec<Value> {
         tool("remove_group", "Remove group", "Remove a group. Its pull requests stay tracked without a group unless remove_prs is true.",
              json!({"group": text("Group name."), "remove_prs": {"type": "boolean", "description": "Also stop tracking its pull requests. Default false."}}),
              &["group"], false, true),
-        tool("clear_merged", "Clear merged", "Stop tracking every merged pull request, in one group or everywhere.",
+        tool("clear_merged", "Clear merged", "Stop tracking every merged pull request, in one group or everywhere. A group this leaves empty is removed too.",
              json!({"group": text("Only in this group.")}), &[], false, true),
         tool("list_comments", "List comments",
              "List comments by other people on tracked pull requests, oldest first, with whether each is unread in the app and, where the service tells, whether its thread is still unresolved. Each text is the start of the comment, on one line; follow its url for the whole of it. The app keeps the newest 20 per pull request, and older unresolved ones.",

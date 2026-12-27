@@ -387,10 +387,14 @@ fn checking_notifying_and_merging() {
     w.add("https://git.corp.io/projects/OPS/repos/argo/pull-requests/7", None);
     w.mock.set(json!({d: dc, format!("{d}/merge"): {"canMerge": false, "conflicted": false, "outcome": "CLEAN",
         "vetoes": [{"summaryMessage": "Requires 2 approvals", "detailedMessage": "You still need 1 approval"}]},
-        "/rest/build-status/1.0/commits/stats/abc": {"successful": 2, "failed": 0, "inProgress": 0}}));
+        "/rest/build-status/1.0/commits/abc": {"values": [
+            {"state": "SUCCESSFUL", "key": "ci", "name": "Jenkins ci", "url": "https://ci.corp.io/job/argo/12/"},
+            {"state": "SUCCESSFUL", "key": "lint", "url": "javascript:alert(1)"}]}}));
     w.run();
     let s = w.pr("argo").snapshot.unwrap();
     assert_eq!((s.status, s.summary.as_str(), s.builds.passed), (Status::Blocked, "You still need 1 approval", 2));
+    let runs: Vec<(&str, Option<&str>)> = s.build_runs.iter().map(|b| (b.name.as_str(), b.url.as_deref())).collect();
+    assert_eq!(runs, [("Jenkins ci", Some("https://ci.corp.io/job/argo/12/")), ("lint", None)], "with its link; only web links");
     w.mock.set(json!({format!("{d}/merge"): {"canMerge": true, "conflicted": false, "outcome": "CLEAN", "vetoes": []}}));
     assert_eq!(titles(&w.run()), ["Ready to merge"], "DC ready");
     w.mock.set(json!({format!("{d}/merge"): {"canMerge": false, "conflicted": true, "outcome": "CONFLICTED", "vetoes": []}}));
@@ -1268,6 +1272,99 @@ fn declining() {
     assert_eq!(status(key), Some(Status::Declined));
     let all = w.mock.merges();
     assert_eq!(all.last().unwrap(), &json!(["/api/v4/projects/42/merge_requests/5", "{\"state_event\":\"close\"}"]));
+}
+
+/// One whose repository was deleted: not ready any more, and gone after a day, unless it comes back.
+#[test]
+fn missing_ones() {
+    let mock = Mock::start();
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::with(Arc::new(|_: &str| Some(Credential { email: "me@example.com".into(), token: "good".into() })), Some(mock.base.clone()), Duration::ZERO);
+    let w = World { store: Store::open(dir.path()).unwrap(), refresher: Refresher::new(client), mock, _dir: dir };
+    let key = "bitbucket.org/acme/api/pull-requests/7";
+    w.add(&format!("https://{key}"), None);
+    let ready = open_pr();
+    w.mock.set(json!({format!("{P}7"): ready.clone()}));
+    w.run();
+    w.edit(|s| s.prs[0].snapshot.as_mut().unwrap().status = Status::Ready);
+    let ready_now = |w: &World| {
+        let s = w.store.read().unwrap();
+        s.prs.iter().filter(|p| s.is_ready(p)).count()
+    };
+    assert_eq!(ready_now(&w), 1);
+
+    w.mock.set(json!({format!("{P}7"): null}));
+    w.run();
+    let pr = w.pr(key);
+    assert!(pr.missing_since.is_some() && pr.error.is_some());
+    assert_eq!(ready_now(&w), 0, "not counted as ready on the icon");
+    assert!(!pr.is_finished(), "not gone yet: the token may get its access back");
+    let since = pr.missing_since;
+    w.run();
+    assert_eq!(w.pr(key).missing_since, since, "counted from the first time");
+
+    w.mock.set(json!({format!("{P}7"): ready}));
+    w.run();
+    assert_eq!((w.pr(key).missing_since, w.pr(key).error), (None, None), "back again");
+
+    w.mock.set(json!({format!("{P}7"): null}));
+    w.run();
+    w.edit(|s| s.prs[0].missing_since = Some(pr2bar_core::models::now() - pr2bar_core::models::GONE_AFTER - 60.0));
+    let state = w.store.read().unwrap();
+    assert!(state.prs[0].is_finished());
+    assert_eq!(state.finished_before(pr2bar_core::models::now() - 30.0), [key], "leaves like a closed one, from when it counted as gone");
+    assert!(state.finished_before(pr2bar_core::models::now() - 3600.0).is_empty(), "not before the chosen time");
+    assert_eq!(state.done(), [key]);
+}
+
+/// Each build with its link: Bitbucket build statuses, GitHub check runs and statuses, the GitLab pipeline.
+#[test]
+fn build_links() {
+    let mock = Mock::start();
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::with(
+        Arc::new(|h: &str| {
+            let (email, token) = match h {
+                "bitbucket.org" => ("me@example.com", "good"),
+                "gitlab.com" => ("", "gl"),
+                _ => ("", "gh"),
+            };
+            Some(Credential { email: email.into(), token: token.into() })
+        }),
+        Some(mock.base.clone()),
+        Duration::ZERO,
+    );
+    let w = World { store: Store::open(dir.path()).unwrap(), refresher: Refresher::new(client), mock, _dir: dir };
+    let runs = |key: &str| {
+        w.pr(key).snapshot.unwrap().build_runs.iter().map(|b| (b.name.clone(), b.state.as_str().to_string(), b.url.clone())).collect::<Vec<_>>()
+    };
+    let one = |name: &str, state: &str, url: Option<&str>| (name.to_string(), state.to_string(), url.map(str::to_string));
+
+    // Bitbucket Cloud
+    let key = "bitbucket.org/acme/api/pull-requests/7";
+    w.add(&format!("https://{key}"), None);
+    w.mock.set(json!({format!("{P}7"): open_pr(), format!("{P}7/statuses"): {"values": [
+        {"state": "FAILED", "key": "ci", "name": "Pipeline #31", "url": "https://bitbucket.org/acme/api/pipelines/results/31"},
+        {"state": "INPROGRESS", "key": "jenkins", "name": "", "url": "https://ci.example.com/job/api/9/"}]}}));
+    w.run();
+    assert_eq!(runs(key), [one("Pipeline #31", "fail", Some("https://bitbucket.org/acme/api/pipelines/results/31")), one("jenkins", "pending", Some("https://ci.example.com/job/api/9/"))]);
+
+    // GitHub
+    let key = "github.com/acme/web/pull/7";
+    w.add(&format!("https://{key}"), None);
+    let mut test = r("test", Some("FAILURE"));
+    test["detailsUrl"] = json!("https://github.com/acme/web/actions/runs/5/job/6");
+    let status = json!({"__typename": "StatusContext", "context": "deploy/preview", "contextState": "SUCCESS", "createdAt": "2026-01-01T10:00:00Z", "isRequired": false, "targetUrl": "https://preview.example.com/7"});
+    w.mock.set(json!({"GQL acme/web/7": hub("UNSTABLE").runs(vec![test, status]).json()}));
+    w.run();
+    assert_eq!(runs(key), [one("test", "fail", Some("https://github.com/acme/web/actions/runs/5/job/6")), one("deploy/preview", "pass", Some("https://preview.example.com/7"))]);
+
+    // GitLab
+    let key = "gitlab.com/acme/web/-/merge_requests/5";
+    w.add(&format!("https://{key}"), None);
+    w.mock.set(json!({"/api/v4/projects/acme%2Fweb/merge_requests/5": lab("mergeable", json!({"head_pipeline": {"id": 88, "status": "running", "web_url": "https://gitlab.com/acme/web/-/pipelines/88"}}))}));
+    w.run();
+    assert_eq!(runs(key), [one("Pipeline #88", "pending", Some("https://gitlab.com/acme/web/-/pipelines/88"))]);
 }
 
 /// Bringing a branch up to date, on the services that can do it.

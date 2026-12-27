@@ -176,6 +176,7 @@ impl Refresher {
                         pr.baseline = changes::next_baseline(pr.baseline, snapshot.status);
                         pr.snapshot = Some(snapshot);
                         pr.error = None;
+                        pr.missing_since = None;
                     }
                     // Left for the next check, soon. One that was never checked says why it has no status yet.
                     Err(ServiceError::DetailsLimited(wait)) => {
@@ -184,7 +185,12 @@ impl Refresher {
                         // One checked before keeps its last status, and no older error.
                         pr.error = pr.snapshot.is_none().then(|| ServiceError::DetailsLimited(wait).message(pr.service()));
                     }
-                    Err(e) => pr.error = Some(e.message(pr.service())),
+                    Err(e) => {
+                        if e == ServiceError::NotFound {
+                            pr.missing_since.get_or_insert(now());
+                        }
+                        pr.error = Some(e.message(pr.service()));
+                    }
                 }
             }
             // "Ready to merge" comes only when it's its turn: when the one it waits for is merged.

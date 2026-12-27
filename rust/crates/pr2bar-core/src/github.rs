@@ -15,8 +15,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 const CONTEXTS: &str = r#"contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes { __typename
-  ... on CheckRun { name status conclusion startedAt isRequired(pullRequestNumber: $number) checkSuite { workflowRun { event workflow { name } } } }
-  ... on StatusContext { context contextState: state createdAt isRequired(pullRequestNumber: $number) } } }"#;
+  ... on CheckRun { name status conclusion startedAt detailsUrl isRequired(pullRequestNumber: $number) checkSuite { workflowRun { event workflow { name } } } }
+  ... on StatusContext { context contextState: state createdAt targetUrl isRequired(pullRequestNumber: $number) } } }"#;
 
 /// One request has everything: GitHub's own verdict (`mergeStateStatus`) and what explains it.
 static QUERY: LazyLock<String> = LazyLock::new(|| {
