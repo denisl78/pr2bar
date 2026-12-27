@@ -57,6 +57,8 @@ svg { display: block; flex: none; }
 #list { padding: 0 6px 6px; }
 .group { padding-bottom: 6px; border-radius: 8px; }
 .group.drop { background: var(--hover); box-shadow: inset 0 0 0 1.5px var(--focus); }
+.owner { display: flex; gap: 6px; align-items: baseline; padding: 7px 4px 1px 9px; font-size: 11.5px; font-weight: 600; color: var(--second); }
+.owner .count { font-weight: 400; }
 .ghead { display: flex; align-items: center; height: 26px; padding: 0 4px 0 6px; gap: 4px; }
 .ghead .name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ghead .count { color: var(--second); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: 4px; }
@@ -492,8 +494,25 @@ function section(id, group) {
       prs.length > 0 && iconButton(I.copy, "Copy all links", () => send("copy", { keys: prs.map(p => p.key) })),
       group && iconButton(I.more, "Group options", e => groupMenu(e.currentTarget, group, prs, merged))));
   }
-  if (!closed) shown.forEach(p => el.append(prRow(p)));
+  if (!closed && !group) ownerRows(shown).forEach(r => el.append(r));
+  else if (!closed) shown.forEach(p => el.append(prRow(p)));
   return el;
+}
+
+// Without a group, pull requests are shown by where they live: the Bitbucket workspace or Data Center project,
+// the GitHub owner, or the GitLab group. Only shown when there is more than one.
+const ownerOf = p => p.repo.split("/").slice(0, -1).join("/") || p.repo;
+function ownerRows(prs) {
+  const keyOf = p => `${p.host} ${ownerOf(p)}`, nameIn = k => k.slice(k.indexOf(" ") + 1);
+  const keys = [...new Set(prs.map(keyOf))].sort((a, b) => nameIn(a).localeCompare(nameIn(b)) || a.localeCompare(b));
+  if (keys.length < 2) return prs.map(prRow);
+  // The same name on two services gets the service's name too.
+  const named = name => keys.filter(k => nameIn(k) === name).length > 1;
+  return keys.flatMap(k => {
+    const mine = prs.filter(p => keyOf(p) === k), p = mine[0], name = ownerOf(p);
+    const label = named(name) ? `${name} · ${SERVICE[serviceOf(p)]}` : name;
+    return [h("div", { class: "owner", title: `${SERVICE[serviceOf(p)]}, ${p.host}` }, h("span", { dir: "auto" }, label), h("span", { class: "count" }, String(mine.length))), ...mine.map(prRow)];
+  });
 }
 function startRename(id) { renaming = id; render(); }
 function renameField(group) {
