@@ -133,6 +133,15 @@ pub fn center() -> Option<(f64, f64)> {
     })
 }
 
+/// Hides it while a StatusNotifier icon stands in for it, and shows it again.
+pub fn set_visible(visible: bool) {
+    TRAY.with(|t| {
+        let Some(tray) = &*t.borrow() else { return };
+        // SAFETY: the icon is alive for as long as TRAY holds it.
+        unsafe { gtk::ffi::gtk_status_icon_set_visible(raw(&tray.icon), visible.into_glib()) };
+    });
+}
+
 fn set_tooltip_on(icon: &glib::Object, text: &str) {
     let Ok(text) = CString::new(text) else { return };
     // SAFETY: GTK copies the text.

@@ -304,12 +304,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             ui.icon = icon.rgba().to_vec();
             ui.icon_size = icon.width();
         }
-        if !crate::xtray::wanted() && crate::sni::create(app, icon.rgba(), icon.width()) {
+        if !crate::xtray::wanted() && crate::sni::create(app, icon.rgba(), icon.width(), false) {
             return Ok(());
         }
     }
     #[cfg(target_os = "linux")]
     if crate::xtray::wanted() {
+        // No host yet. At login one may still come, such as GNOME loading its AppIndicator extension after pr2bar
+        // started: a StatusNotifier icon waits for it, and the X11 one steps aside once it shows.
+        let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+        crate::sni::create(app, icon.rgba(), icon.width(), true);
         let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
         let (left, check, settings, quit) = (app.clone(), app.clone(), app.clone(), app.clone());
         crate::xtray::create(
