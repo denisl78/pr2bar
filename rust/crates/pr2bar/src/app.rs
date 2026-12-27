@@ -578,7 +578,7 @@ pub(crate) fn refresh(app: &AppHandle, only_new: bool) {
         if !only_new && !leaving(&state(&app)).is_empty() {
             let _ = shared.store.edit(|s| {
                 let done = leaving(s);
-                s.remove(&done);
+                s.remove_finished(&done);
                 Ok::<_, std::io::Error>(())
             });
         }

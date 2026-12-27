@@ -326,6 +326,25 @@ impl AppState {
         Removed { groups: vec![], prs: gone }
     }
 
+    /// Takes these finished ones out of the list, and the groups that they leave empty. Groups that were
+    /// empty already stay: someone may be about to fill them.
+    pub fn remove_finished(&mut self, keys: &[String]) -> Removed {
+        let emptied: Vec<String> = self
+            .groups
+            .iter()
+            .filter(|g| {
+                let mut members = self.prs.iter().filter(|p| p.group_id.as_ref() == Some(&g.id)).peekable();
+                members.peek().is_some() && members.all(|p| keys.contains(&p.key))
+            })
+            .map(|g| g.id.clone())
+            .collect();
+        let mut removed = self.remove(keys);
+        let (gone, kept) = std::mem::take(&mut self.groups).into_iter().partition(|g| emptied.contains(&g.id));
+        self.groups = kept;
+        removed.groups = gone;
+        removed
+    }
+
     /// The merged and declined ones that can go. In a group they stay until each of it is merged or declined: until
     /// then they show how far it is.
     pub fn done(&self) -> Vec<String> {
