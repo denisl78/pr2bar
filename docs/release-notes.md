@@ -1,9 +1,8 @@
 New in this version:
 
-- **Unresolved comments stay:** a comment by someone else stays on the pull request until its thread is resolved, even
-  after you read it. The row shows a grey comment count, and the comment shows in grey when you open the row. New
-  comments keep the blue count. This works for Bitbucket Cloud, Bitbucket Data Center 8.9 and later, and GitLab. GitHub
-  comes later.
+- **Fixed a freeze:** clicking Copy command in Settings, next to a new version, stopped pr2bar for good in 2.4.4 and
+  2.4.5. If that happened to you, end it with `pkill -xf /usr/bin/pr2bar`, which leaves the agents' pr2bar
+  alone. Then update and open it again.
 
 **Linux:** download the `.deb` (Ubuntu 22.04 and later, Debian 12 and later) or the `.rpm` (Fedora 40 and later), then
 install it with `sudo apt install ./pr2bar_*_amd64.deb` or `sudo dnf install ./pr2bar-*.x86_64.rpm`, and open pr2bar
