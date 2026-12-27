@@ -78,7 +78,8 @@ impl Client {
                 Ok(self.get(&format!("{root}/2.0/user"), &link.host, None)?["uuid"].as_str().map(str::to_string))
             })?;
             let answer = self.get(&format!("{base}/comments?sort=-created_on&pagelen=50"), &link.host, None).ok()?;
-            let comments = answer["values"].as_array()?.iter().filter_map(|c| {
+            let values = answer["values"].as_array()?;
+            let comments = values.iter().filter_map(|c| {
                 let by = &c["user"];
                 let hidden = c["deleted"].as_bool() == Some(true) || c["pending"].as_bool() == Some(true);
                 if hidden || by["uuid"].as_str() == Some(&me) || by["type"].as_str() == Some("app_user") {
@@ -86,12 +87,26 @@ impl Client {
                 }
                 let at = service_date(c["created_on"].as_str());
                 let url = format!("{}/_/diff#comment-{}", link.url(), int(&c["id"])?);
-                Comment::new(by["display_name"].as_str(), at, c["content"]["raw"].as_str().unwrap_or(""), url)
+                Comment::new(by["display_name"].as_str(), at, c["content"]["raw"].as_str().unwrap_or(""), url).map(|n| n.with_open(cloud_open(values, c)))
             });
             Some(comments.collect())
         })
     }
 
+}
+
+/// Whether the thread of a Bitbucket Cloud comment is unresolved. Its first comment says, in `resolution`.
+/// None when that first comment isn't among those read.
+fn cloud_open(all: &[Value], comment: &Value) -> Option<bool> {
+    let mut c = comment;
+    for _ in 0..50 {
+        let Some(parent) = int(&c["parent"]["id"]) else { return Some(c["resolution"].is_null()) };
+        c = all.iter().find(|o| int(&o["id"]) == Some(parent))?;
+    }
+    None
+}
+
+impl Client {
     // Data Center
 
     pub(crate) fn server(&self, link: &PrLink) -> Result<Snapshot> {
@@ -128,10 +143,12 @@ impl Client {
         self.comments(base, count, &pr["updatedDate"], || {
             let answer = self.get(&format!("{base}/activities?limit=100"), &link.host, None).ok()?;
             // Replies are inside the comment they answer, and each may also be an activity of its own.
-            let mut waiting: Vec<&Value> = answer["values"].as_array()?.iter().map(|a| &a["comment"]).filter(|c| !c.is_null()).collect();
+            // Each comes with whether its thread is unresolved, which only the first comment of a thread says (Bitbucket 8.9 and later).
+            let mut waiting: Vec<(&Value, Option<bool>)> =
+                answer["values"].as_array()?.iter().map(|a| &a["comment"]).filter(|c| !c.is_null()).map(|c| (c, c["threadResolved"].as_bool().map(|r| !r))).collect();
             let (mut seen, mut out) = (HashSet::new(), vec![]);
-            while let Some(c) = waiting.pop() {
-                waiting.extend(arr(&c["comments"]));
+            while let Some((c, open)) = waiting.pop() {
+                waiting.extend(arr(&c["comments"]).iter().map(|r| (r, open)));
                 let (Some(id), by) = (int(&c["id"]), &c["author"]) else { continue };
                 let mine = by["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(me));
                 if !seen.insert(id) || mine || by["type"].as_str() == Some("SERVICE") {
@@ -139,7 +156,7 @@ impl Client {
                 }
                 let at = int(&c["createdDate"]).map(|ms| ms as f64 / 1000.0);
                 let url = format!("{}/overview?commentId={id}", link.url());
-                out.extend(Comment::new(by["displayName"].as_str(), at, c["text"].as_str().unwrap_or(""), url));
+                out.extend(Comment::new(by["displayName"].as_str(), at, c["text"].as_str().unwrap_or(""), url).map(|n| n.with_open(open)));
             }
             Some(out)
         })

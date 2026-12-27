@@ -1128,6 +1128,88 @@ fn comments() {
     assert_eq!(client.snapshot(link).unwrap().comments, None);
 }
 
+/// Which comments are in threads not resolved yet, on the services that tell.
+#[test]
+fn unresolved_comments() {
+    let mock = Mock::start();
+    let client = Client::with(
+        Arc::new(|h: &str| {
+            let (email, token) = match h {
+                "bitbucket.org" => ("me@example.com", "good"),
+                "git.corp.io" => ("", "dc"),
+                _ => ("", "gl"),
+            };
+            Some(Credential { email: email.into(), token: token.into() })
+        }),
+        Some(mock.base.clone()),
+        Duration::ZERO,
+    );
+    let at = |minute: u32| format!("2026-01-02T10:{minute:02}:00Z");
+    let open = |key: &str| {
+        let link = &PrLink::find(&format!("https://{key}"))[0];
+        client.snapshot(link).unwrap().comments.unwrap().iter().map(|c| (c.text.clone(), c.open)).collect::<Vec<_>>()
+    };
+
+    // Bitbucket Cloud: the first comment of a thread says, for its replies too
+    let base = format!("{P}7");
+    let said = |id: i64, m: u32, who: &str, more: Value| {
+        let mut c = json!({"id": id, "created_on": at(m), "content": {"raw": format!("Say {id}")}, "user": {"display_name": who, "uuid": format!("{{{who}}}"), "type": "user"}, "resolution": null});
+        for (k, v) in more.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        c
+    };
+    let mut pr = open_pr();
+    pr["comment_count"] = json!(5);
+    let done = json!({"type": "comment_resolution", "created_on": at(9)});
+    mock.set(json!({base.clone(): pr, format!("{base}/comments"): {"values": [
+        said(5, 5, "Ana", json!({"parent": {"id": 4}})),
+        said(4, 4, "Me", json!({})),
+        said(3, 3, "Bo", json!({"parent": {"id": 1}})),
+        said(2, 2, "Ana", json!({"parent": {"id": 99}})),
+        said(1, 1, "Ana", json!({"resolution": done})),
+    ]}, "/2.0/user": {"uuid": "{Me}"}}));
+    assert_eq!(
+        open("bitbucket.org/acme/api/pull-requests/7"),
+        [("Say 1".into(), Some(false)), ("Say 2".into(), None), ("Say 3".into(), Some(false)), ("Say 5".into(), Some(true))],
+        "a reply to the user's own open thread counts; one whose thread wasn't read is unknown"
+    );
+
+    // Bitbucket Data Center: threadResolved on the first comment, replies inside it
+    let base = "/rest/api/1.0/projects/OPS/repos/deploy/pull-requests/9";
+    let dc = |id: i64, name: &str, resolved: Option<bool>, replies: Value| {
+        let mut c = json!({"id": id, "text": format!("Text {id}"), "createdDate": 1767348000000i64 + id * 60000, "author": {"name": name, "displayName": name, "type": "NORMAL"}, "comments": replies});
+        if let Some(r) = resolved {
+            c["threadResolved"] = json!(r);
+        }
+        c
+    };
+    mock.set(json!({base: {"title": "Deploy", "state": "OPEN", "updatedDate": 1, "properties": {"commentCount": 4}, "author": {"user": {"displayName": "Me"}},
+        "fromRef": {"displayId": "a", "latestCommit": "c1"}, "toRef": {"displayId": "main"}}, format!("{base}/activities"): {"values": [
+        {"action": "COMMENTED", "comment": dc(1, "Ana", Some(false), json!([dc(2, "Bo", None, json!([]))]))},
+        {"action": "COMMENTED", "comment": dc(3, "Ana", Some(true), json!([]))},
+        {"action": "COMMENTED", "comment": dc(4, "Ana", None, json!([]))},
+    ]}}));
+    assert_eq!(
+        open("git.corp.io/projects/OPS/repos/deploy/pull-requests/9"),
+        [("Text 1".into(), Some(true)), ("Text 2".into(), Some(true)), ("Text 3".into(), Some(false)), ("Text 4".into(), None)],
+        "older servers don't say"
+    );
+
+    // GitLab: each note of a thread that can be resolved
+    let m = "/api/v4/projects/acme%2Fweb/merge_requests/5";
+    let note = |id: i64, more: Value| {
+        let mut n = json!({"id": id, "body": format!("Note {id}"), "system": false, "created_at": at(id as u32), "author": {"name": "Ana", "username": "ana"}});
+        for (k, v) in more.as_object().unwrap() {
+            n[k] = v.clone();
+        }
+        n
+    };
+    mock.set(json!({m: lab("mergeable", json!({"user_notes_count": 3, "updated_at": at(3)})), "/api/v4/user": {"username": "me"}, format!("{m}/notes"): [
+        note(3, json!({"resolvable": false})), note(2, json!({"resolvable": true, "resolved": true})), note(1, json!({"resolvable": true, "resolved": false}))]}));
+    assert_eq!(open("gitlab.com/acme/web/-/merge_requests/5"), [("Note 1".into(), Some(true)), ("Note 2".into(), Some(false)), ("Note 3".into(), None)]);
+}
+
 /// Bringing a branch up to date, on the services that can do it.
 #[test]
 fn updating() {

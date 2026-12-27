@@ -858,7 +858,9 @@ fn message(app: AppHandle, body: Value) {
         "openComments" => {
             if let Some(pr) = pr_url(&text("key")) {
                 hide(&app);
-                open_link(&app, pr.unread().first().map_or(&pr.url, |c| &c.url));
+                // The first new one, else the first still unresolved.
+                let first = pr.unread().first().or(pr.unresolved().first().copied()).map(|c| c.url.clone());
+                open_link(&app, first.as_ref().unwrap_or(&pr.url));
                 mark_read(&app, &pr.key);
             }
         }

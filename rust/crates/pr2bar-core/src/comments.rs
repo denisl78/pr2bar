@@ -15,6 +15,10 @@ pub struct Comment {
     /// The start of it, on one line.
     pub text: String,
     pub url: String,
+    /// True while its thread is unresolved, false once it is resolved. None where the service doesn't tell,
+    /// or the comment can't be resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<bool>,
     /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -27,14 +31,30 @@ impl Comment {
         if short.len() < line.len() {
             short.push('…');
         }
-        Some(Comment { extra: Default::default(), author: author.filter(|a| !a.is_empty()).unwrap_or("Someone").into(), at: at?, text: short, url })
+        Some(Comment { extra: Default::default(), open: None, author: author.filter(|a| !a.is_empty()).unwrap_or("Someone").into(), at: at?, text: short, url })
     }
 }
 
-/// The newest ones, oldest first.
+impl Comment {
+    pub fn with_open(self, open: Option<bool>) -> Comment {
+        Comment { open, ..self }
+    }
+}
+
+/// The newest ones, oldest first, and the unresolved ones however old, up to `KEEP` of them.
 pub fn newest(mut all: Vec<Comment>) -> Vec<Comment> {
     all.sort_by(|a, b| a.at.total_cmp(&b.at));
-    all.split_off(all.len().saturating_sub(KEEP))
+    let recent = all.len().saturating_sub(KEEP);
+    let mut older_open = 0;
+    let mut kept: Vec<Comment> = vec![];
+    for (i, c) in all.into_iter().enumerate() {
+        let open = c.open == Some(true);
+        if i >= recent || (open && older_open < KEEP) {
+            older_open += usize::from(i < recent);
+            kept.push(c);
+        }
+    }
+    kept
 }
 
 /// Comments that couldn't be read this time stay as they were.
@@ -73,9 +93,31 @@ impl TrackedPr {
         &all[all.partition_point(|c| c.at <= seen)..]
     }
 
+    /// Comments whose thread is still unresolved.
+    pub fn unresolved(&self) -> Vec<&Comment> {
+        self.snapshot.as_ref().and_then(|s| s.comments.as_deref()).unwrap_or(&[]).iter().filter(|c| c.open == Some(true)).collect()
+    }
+
     pub fn mark_read(&mut self) {
         if let Some(last) = self.unread().last().map(|c| c.at) {
             self.comments_seen = Some(last);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_ones_are_kept_however_old() {
+        let c = |at: f64, open: Option<bool>| Comment::new(Some("Ana"), Some(at), &format!("c{at}"), String::new()).unwrap().with_open(open);
+        let mut all: Vec<Comment> = (0..30).map(|i| c(f64::from(i), Some(false))).collect();
+        all[2].open = Some(true);
+        all[25].open = Some(true);
+        let kept = newest(all);
+        assert_eq!(kept.len(), KEEP + 1, "the newest 20, and the old unresolved one");
+        assert_eq!(kept[0].text, "c2");
+        assert!(kept.windows(2).all(|w| w[0].at <= w[1].at), "oldest first");
     }
 }

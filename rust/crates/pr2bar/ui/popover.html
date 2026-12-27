@@ -89,6 +89,8 @@ svg { display: block; flex: none; }
 .tabs .talk { display: inline-flex; height: auto; padding: 0; margin-left: 7px; vertical-align: -1px; }
 .said { display: block; width: 100%; padding: 2.5px 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--second); }
 .said b { color: var(--text); font-weight: 600; }
+.talk.quiet { color: var(--second); font-weight: 500; }
+.said.old b { color: var(--second); font-weight: 500; }
 .acts { display: none; align-items: center; }
 .row:hover .acts, .row:focus-within .acts { display: flex; }
 .merge { height: 22px; padding: 0 9px; margin-right: 3px; font-size: 12px; white-space: nowrap; }
@@ -329,17 +331,22 @@ function ago(t) {
 
 // Comments by other people since the pull request was last opened from here. The app keeps the newest 20.
 const unreadOf = p => p.commentsSeen == null ? [] : (p.snapshot?.comments || []).filter(c => c.at > p.commentsSeen);
+// Comments by other people in threads not resolved yet, read or not. Bitbucket and GitLab tell.
+const unresolvedOf = p => (p.snapshot?.comments || []).filter(c => c.open === true);
 const commentCount = n => n === 1 ? "1 new comment" : `${n}${n >= 20 ? "+" : ""} new comments`;
+const unresolvedCount = n => n === 1 ? "1 unresolved comment" : `${n} unresolved comments`;
 function talkButton(p) {
-  const unread = unreadOf(p), last = unread[unread.length - 1];
-  return last && h("button", { class: "talk", title: `${commentCount(unread.length)}\n${last.author}: ${last.text}`, "aria-label": `${commentCount(unread.length)}, the last by ${last.author}. Open`,
-    onclick: () => send("openComments", { key: p.key }) }, I.talk(), unread.length >= 20 ? "20+" : String(unread.length));
+  const unread = unreadOf(p), open = unresolvedOf(p), shown = unread.length ? unread : open, last = shown[shown.length - 1];
+  const label = unread.length ? commentCount(unread.length) + (open.some(c => !unread.includes(c)) ? `, ${unresolvedCount(open.length)}` : "") : unresolvedCount(open.length);
+  return last && h("button", { class: unread.length ? "talk" : "talk quiet", title: `${label}\n${last.author}: ${last.text}`, "aria-label": `${label}, the last by ${last.author}. Open`,
+    onclick: () => send("openComments", { key: p.key }) }, I.talk(), shown.length >= 20 ? "20+" : String(shown.length));
 }
 function commentRows(p) {
-  const unread = unreadOf(p);
-  return unread.length > 0 && h("div", { class: "meta", style: "display:block" },
-    unread.slice(-3).map(c => h("button", { class: "said", dir: "auto", title: c.text, onclick: () => send("openComments", { key: p.key }) }, h("b", {}, c.author), ` ${c.text}`)),
-    h("button", { class: "link", onclick: () => send("readComments", { key: p.key }) }, "Mark as read"));
+  const unread = unreadOf(p), open = unresolvedOf(p).filter(c => !unread.includes(c));
+  const rows = [...open.map(c => [c, false]), ...unread.map(c => [c, true])].sort((a, b) => a[0].at - b[0].at).slice(-3);
+  return rows.length > 0 && h("div", { class: "meta", style: "display:block" },
+    rows.map(([c, isNew]) => h("button", { class: isNew ? "said" : "said old", dir: "auto", title: isNew ? c.text : `Unresolved: ${c.text}`, onclick: () => send("openComments", { key: p.key }) }, h("b", {}, c.author), ` ${c.text}`)),
+    unread.length > 0 && h("button", { class: "link", onclick: () => send("readComments", { key: p.key }) }, "Mark as read"));
 }
 
 function prRow(p) {

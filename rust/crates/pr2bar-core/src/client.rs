@@ -101,7 +101,7 @@ pub struct Client {
     /// Per server: whose token it is, or None when the token may not say.
     me: Mutex<HashMap<String, (Credential, Option<String>)>>,
     /// Per pull request: what it looked like when its comments were read, so that they are read again only after a change.
-    comments: Mutex<HashMap<String, (String, Vec<Comment>)>>,
+    comments: Mutex<HashMap<String, (String, std::time::Instant, Vec<Comment>)>>,
 }
 
 /// What may stay unencoded in one part of an address.
@@ -221,16 +221,20 @@ impl Client {
     }
 
     /// Reads the comments when there are any and `stamp` changed. A failure never spoils the status: it gives None.
+    /// While some are unresolved they are read again every few minutes too, as resolving one may leave `stamp` as it was.
     pub(crate) fn comments(&self, url: &str, count: i64, stamp: &Value, read: impl FnOnce() -> Option<Vec<Comment>>) -> Option<Vec<Comment>> {
         if count == 0 {
             return Some(vec![]);
         }
         let stamp = format!("{count} {stamp}");
-        if let Some((_, known)) = self.comments.lock().unwrap().get(url).filter(|(s, _)| *s == stamp) {
+        let fresh = |(s, at, known): &(String, std::time::Instant, Vec<Comment>)| {
+            *s == stamp && (at.elapsed() < Duration::from_secs(600) || !known.iter().any(|c| c.open == Some(true)))
+        };
+        if let Some((_, _, known)) = self.comments.lock().unwrap().get(url).filter(|k| fresh(k)) {
             return Some(known.clone());
         }
         let new = crate::comments::newest(read()?);
-        self.comments.lock().unwrap().insert(url.into(), (stamp, new.clone()));
+        self.comments.lock().unwrap().insert(url.into(), (stamp, std::time::Instant::now(), new.clone()));
         Some(new)
     }
 
