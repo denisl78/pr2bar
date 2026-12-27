@@ -471,6 +471,20 @@ impl McpServer {
                     .collect();
                 out["checks"] = checks.into();
             }
+            if !s.build_runs.is_empty() {
+                let builds: Vec<Value> = s
+                    .build_runs
+                    .iter()
+                    .map(|b| {
+                        let mut item = json!({"name": b.name, "state": b.state.as_str()});
+                        if let Some(url) = &b.url {
+                            item["url"] = url.clone().into();
+                        }
+                        item
+                    })
+                    .collect();
+                out["builds"] = builds.into();
+            }
         } else if pr.error.is_none() {
             out["status"] = "not checked yet".into();
         }

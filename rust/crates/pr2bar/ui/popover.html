@@ -112,6 +112,10 @@ svg { display: block; flex: none; }
 .check .lab { flex: none; max-width: 60%; }
 .check .det { flex: 1; text-align: right; color: var(--second); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .check.bad .det { color: var(--text); }
+.builds { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+button.check.build { width: 100%; text-align: left; border-radius: 4px; }
+button.check.build:hover { background: var(--hover); }
+button.check.build .lab { text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 2px; }
 .meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; padding-top: 7px; border-top: 1px solid var(--line); color: var(--second); font-size: 11.5px; }
 .meta .branch { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
 .meta select { max-width: 150px; }
@@ -346,6 +350,19 @@ function talkButton(p) {
   return last && h("button", { class: unread.length ? "talk" : "talk quiet", title: `${label}\n${last.author}: ${last.text}`, "aria-label": `${label}, the last by ${last.author}. Open`,
     onclick: () => send("openComments", { key: p.key }) }, I.talk(), shown.length >= 20 ? "20+" : String(shown.length));
 }
+// Each build of the newest commit, failed ones first. A click opens it on the build server.
+const BUILD_ORDER = { fail: 0, pending: 1, unknown: 2, pass: 3, skipped: 4 };
+const BUILD_WORD = { fail: "Failed", pending: "Running", unknown: "Unknown", pass: "Passed", skipped: "Skipped" };
+function buildRows(p) {
+  const runs = (p.snapshot?.buildRuns || []).map((b, n) => [b, n]).sort((a, b) => BUILD_ORDER[a[0].state] - BUILD_ORDER[b[0].state]);
+  if (!runs.length || isOver(p)) return null;
+  return h("div", { class: "builds" }, runs.map(([b, n]) => {
+    const parts = [svg(12, 12, CHECK[b.state][1], CHECK[b.state][0]), h("span", { class: "lab", dir: "auto" }, b.name), h("span", { class: "det" }, BUILD_WORD[b.state])];
+    return b.url
+      ? h("button", { class: "check build" + (b.state === "fail" ? " bad" : ""), title: `Open ${b.name}`, onclick: () => send("openBuild", { key: p.key, n }) }, ...parts)
+      : h("div", { class: "check build" + (b.state === "fail" ? " bad" : "") }, ...parts);
+  }));
+}
 function commentRows(p) {
   const unread = unreadOf(p), open = unresolvedOf(p).filter(c => !unread.includes(c));
   const rows = [...open.map(c => [c, false]), ...unread.map(c => [c, true])].sort((a, b) => a[0].at - b[0].at).slice(-3);
@@ -441,6 +458,7 @@ function details(p) {
     (s?.checks || []).map(c => h("div", { class: "check" + (c.state === "fail" ? " bad" : "") },
       svg(12, 12, CHECK[c.state][1], c.state === "fail" && !c.blocking ? "blocked" : CHECK[c.state][0]),
       h("span", { class: "lab", dir: "auto" }, c.label), h("span", { class: "det", dir: "auto" }, c.detail || ""))),
+    buildRows(p),
     commentRows(p),
     afterRow(p),
     h("div", { class: "meta", style: s?.checks?.length || commentRows(p) || afterRow(p) ? "" : "border:0;padding:0;margin:0" },

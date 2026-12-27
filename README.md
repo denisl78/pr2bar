@@ -157,7 +157,8 @@ If it doesn't connect:
 
 - Copy one or more links (or a whole message containing them), open the app, press Ctrl+V.
 - Pick the group next to the paste field, or choose New group. Drag a pull request to another group.
-- Click a pull request to open it. The arrow on the right shows its merge checks.
+- Click a pull request to open it. The arrow on the right shows its merge checks, and each build of its newest commit,
+  failed ones first: click one to open it on Bitbucket Pipelines, Jenkins, GitHub Actions or GitLab.
 - Hover over a ready pull request and click Merge, then confirm. The app checks it again first and stops if
   the pull request changed. Bitbucket uses the repository's default merge strategy. GitHub uses the method you used last
   there, or the repository's default, and the confirmation says which. GitLab uses the project's merge method, and

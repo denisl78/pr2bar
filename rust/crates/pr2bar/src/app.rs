@@ -883,6 +883,15 @@ fn message(app: AppHandle, body: Value) {
                 mark_read(&app, &pr.key);
             }
         }
+        "openBuild" => {
+            // By its place in what was last read, so the page can't ask for any other address.
+            let n = body.get("n").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+            let url = pr_url(&text("key")).and_then(|p| p.snapshot?.build_runs.get(n)?.url.clone());
+            if let Some(url) = url {
+                hide(&app);
+                open_link(&app, &url);
+            }
+        }
         "openComments" => {
             if let Some(pr) = pr_url(&text("key")) {
                 hide(&app);

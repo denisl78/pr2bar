@@ -5,7 +5,7 @@ use crate::comments::Comment;
 use crate::discovery::{Findings, FoundPr, Search, service_date};
 use crate::json::{arr, int};
 use crate::link::PrLink;
-use crate::models::{Builds, Snapshot};
+use crate::models::{BuildRun, Builds, CheckState, Snapshot};
 use crate::status;
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
@@ -57,16 +57,29 @@ impl Client {
         let checks = detail(format!("{base}/mergeability/checks?pagelen=50"))?;
         let statuses = detail(format!("{base}/statuses?pagelen=50"))?;
         let mut builds = Builds::default();
+        let mut runs = vec![];
         for item in statuses.as_ref().map(|s| arr(&s["values"])).unwrap_or(&[]) {
-            match item["state"].as_str().unwrap_or("") {
-                "SUCCESSFUL" => builds.passed += 1,
-                "FAILED" => builds.failed += 1,
-                "INPROGRESS" => builds.running += 1,
-                _ => {} // STOPPED
-            }
+            let state = match item["state"].as_str().unwrap_or("") {
+                "SUCCESSFUL" => {
+                    builds.passed += 1;
+                    CheckState::Pass
+                }
+                "FAILED" => {
+                    builds.failed += 1;
+                    CheckState::Fail
+                }
+                "INPROGRESS" => {
+                    builds.running += 1;
+                    CheckState::Pending
+                }
+                _ => CheckState::Skipped, // STOPPED
+            };
+            let name = item["name"].as_str().filter(|n| !n.is_empty()).or(item["key"].as_str()).unwrap_or("Build");
+            runs.push(BuildRun::new(name, state, item["url"].as_str()));
         }
         let mergeability = checks.filter(|c| !c["values"].is_null());
         let mut snapshot = status::cloud(&pr, mergeability.as_ref(), builds);
+        snapshot.build_runs = runs;
         snapshot.comments = self.cloud_comments(link, &base, &pr);
         Ok(snapshot)
     }
@@ -119,18 +132,38 @@ impl Client {
         if pr["state"].as_str() != Some("OPEN") {
             return Ok(status::server(&pr, None, Builds::default()));
         }
-        let (merge, stats) = std::thread::scope(|s| {
+        let (merge, list) = std::thread::scope(|s| {
             let merge = s.spawn(|| self.optional(&format!("{base}/merge"), &link.host));
-            let stats = match pr["fromRef"]["latestCommit"].as_str() {
-                Some(commit) => self.optional(&format!("{root}/rest/build-status/1.0/commits/stats/{}", self.escape(commit)), &link.host),
+            // Each build of the newest commit, with its link; the counts come from the same list.
+            let list = match pr["fromRef"]["latestCommit"].as_str() {
+                Some(commit) => self.optional(&format!("{root}/rest/build-status/1.0/commits/{}?limit=100", self.escape(commit)), &link.host),
                 None => Ok(None),
             };
-            (merge.join().unwrap_or(Err(ServiceError::Offline)), stats)
+            (merge.join().unwrap_or(Err(ServiceError::Offline)), list)
         });
-        let stats = stats?;
-        let count = |key: &str| stats.as_ref().and_then(|s| int(&s[key])).unwrap_or(0) as u32;
-        let builds = Builds { passed: count("successful"), failed: count("failed"), running: count("inProgress") };
+        let mut builds = Builds::default();
+        let mut runs = vec![];
+        for item in list?.as_ref().map(|l| arr(&l["values"])).unwrap_or(&[]) {
+            let state = match item["state"].as_str().unwrap_or("") {
+                "SUCCESSFUL" => {
+                    builds.passed += 1;
+                    CheckState::Pass
+                }
+                "FAILED" => {
+                    builds.failed += 1;
+                    CheckState::Fail
+                }
+                "INPROGRESS" => {
+                    builds.running += 1;
+                    CheckState::Pending
+                }
+                _ => CheckState::Unknown,
+            };
+            let name = item["name"].as_str().filter(|n| !n.is_empty()).or(item["key"].as_str()).unwrap_or("Build");
+            runs.push(BuildRun::new(name, state, item["url"].as_str()));
+        }
         let mut snapshot = status::server(&pr, merge?.as_ref(), builds);
+        snapshot.build_runs = runs;
         // Bitbucket names the token's user in every answer.
         let me = headers.get("X-AUSERNAME").and_then(|v| v.to_str().ok()).map(|v| percent_decode_str(v).decode_utf8_lossy().into_owned());
         snapshot.comments = me.and_then(|me| self.server_comments(link, &base, &pr, &me));

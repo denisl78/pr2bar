@@ -94,6 +94,26 @@ pub struct Check {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// One build: a Bitbucket build status, a GitHub check run or status, or a GitLab pipeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuildRun {
+    pub name: String,
+    pub state: CheckState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl BuildRun {
+    /// Only web links: anything else the service sends is dropped.
+    pub fn new(name: &str, state: CheckState, url: Option<&str>) -> BuildRun {
+        let url = url.map(str::trim).filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && !u.contains(char::is_whitespace)).map(str::to_string);
+        BuildRun { name: if name.trim().is_empty() { "Build".into() } else { name.trim().into() }, state, url, extra: Default::default() }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Builds {
     #[serde(default)]
@@ -141,6 +161,9 @@ pub struct Snapshot {
     /// The newest comments by other people, oldest first. None when they couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments: Option<Vec<Comment>>,
+    /// Each build or check run of the newest commit, with a link to it where the service gives one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build_runs: Vec<BuildRun>,
     /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
