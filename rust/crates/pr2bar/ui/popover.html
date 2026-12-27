@@ -142,6 +142,8 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 .sec:first-child { border-top: 0; }
 .sec h2 { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
 .sec p { color: var(--second); font-size: 12px; margin-bottom: 8px; }
+.howto { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin: 0 0 6px; font-size: 12px; color: var(--second); }
+.howto code { word-break: break-all; }
 .sec code { font: 11px ui-monospace, Menlo, monospace; user-select: text; -webkit-user-select: text; }
 .sec h2.row2 { display: flex; align-items: center; } .sec h2.row2 span { flex: 1; }
 .agent { display: flex; gap: 8px; padding: 6px 0; align-items: flex-start; }
@@ -617,16 +619,17 @@ function issueList() {
     !model.jira && h("span", {}, "To see Jira issues too, ", h("button", { class: "link", onclick: connectJira }, "connect Jira"), ".")));
   return out;
 }
-function updateParts(u) {
+function updateParts(u, inList) {
   if (u.installing) return [h("span", {}, "Updating. pr2bar reopens by itself in a minute.")];
   return [h("span", {}, u.problem || `Version ${u.version} is available.`),
     u.problem && h("button", { class: "link", onclick: () => send("openUpdateLog") }, "Open log"),
     !u.problem && h("button", { class: "link", onclick: () => send("openRelease") }, "What's new"),
+    !u.problem && inList && u.command && h("button", { class: "link", onclick: showSettings }, "How to update"),
     h("button", { class: "link", onclick: () => send(u.installable ? "installUpdate" : "downloadUpdate") }, u.problem ? "Try again" : u.installable ? "Update" : "Download")].filter(Boolean);
 }
 function updateNote() {
   $("unote").hidden = !model.update;
-  if (model.update) $("unote").replaceChildren(...updateParts(model.update));
+  if (model.update) $("unote").replaceChildren(...updateParts(model.update, true));
   // A newer version was installed while this one runs.
   $("inote").hidden = !model.installed;
   if (model.installed) $("inote").replaceChildren(h("span", {}, `pr2bar ${model.installed} is installed. Restart to use it.`),
@@ -893,6 +896,8 @@ function renderSettings() {
       toggle("Open at login", model.launchAtLogin, "setLogin")),
     h("div", { class: "sec" }, h("h2", {}, `Version ${model.version || ""}`),
       model.update && h("div", { class: "note", style: "margin:4px 0 6px" }, updateParts(model.update)),
+      model.update?.command && h("div", { class: "howto" }, h("span", {}, "To update, run in a terminal:"),
+        h("code", {}, model.update.command), h("button", { class: "link", onclick: () => send("copyUpdateCommand") }, "Copy command")),
       model.update?.installable && !model.update.installing && h("p", {}, "It is built on this Mac, like the first install. macOS may ask about your saved token afterwards: choose Always Allow."),
       toggle("Check for new versions once a day", model.checkForUpdates, "setUpdates"),
       h("div", { class: "links" }, h("button", { class: "link", onclick: () => send("checkUpdate") }, "Check now"), h("button", { class: "link", onclick: showGuide }, "Open the setup guide"))));

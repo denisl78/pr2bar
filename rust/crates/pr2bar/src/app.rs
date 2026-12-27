@@ -324,7 +324,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } = event {
+                clicked_at(position.x, position.y);
                 toggle(tray.app_handle());
             }
         })
@@ -375,9 +376,32 @@ fn hide(app: &AppHandle) {
     }
 }
 
-/// In the corner next to the panel: top right, or bottom right when the panel is at the bottom.
+/// Where the tray icon was last clicked, in pixels, for trays that tell.
+static CLICKED_AT: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+
+pub(crate) fn clicked_at(x: f64, y: f64) {
+    *CLICKED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+}
+
+/// The monitor with the tray icon on it, else the one it was clicked on, else the primary one.
+fn icon_monitor(w: &WebviewWindow) -> Option<tauri::Monitor> {
+    #[cfg(target_os = "linux")]
+    let icon = crate::xtray::center();
+    #[cfg(not(target_os = "linux"))]
+    let icon = None;
+    let point = icon.or(*CLICKED_AT.lock().unwrap_or_else(|e| e.into_inner()));
+    let holding = |(x, y): (f64, f64)| {
+        w.available_monitors().ok()?.into_iter().find(|m| {
+            let (p, s) = (m.position(), m.size());
+            x >= p.x as f64 && x < p.x as f64 + s.width as f64 && y >= p.y as f64 && y < p.y as f64 + s.height as f64
+        })
+    };
+    point.and_then(holding).or_else(|| w.primary_monitor().ok().flatten()).or_else(|| w.current_monitor().ok().flatten())
+}
+
+/// In the corner next to the panel, on the monitor with the tray icon: top right, or bottom right when the panel is at the bottom.
 fn place(w: &WebviewWindow, height: f64) {
-    let Some(monitor) = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten()) else { return };
+    let Some(monitor) = icon_monitor(w) else { return };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
     let (width, height, margin) = ((WIDTH * scale) as i32, (height * scale) as i32, (6.0 * scale) as i32);
@@ -715,7 +739,7 @@ fn push(app: &AppHandle) {
     let outdated = ui(&shared).outdated_agents.as_ref().map(|(count, names)| json!({"count": count, "names": names}));
     let installed = ui(&shared).installed_version.clone();
     // Once the new version is installed, only restarting is left: the note about it replaces the one about the release.
-    let update = ui(&shared).release.as_ref().filter(|_| installed.is_none()).map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null}));
+    let update = ui(&shared).release.as_ref().filter(|_| installed.is_none()).map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null, "command": r.update_command()}));
     let (issues, issue_problems) = {
         let d = discovery(&shared);
         (d.saved.issues.clone(), d.issue_problems.clone())
@@ -1038,6 +1062,11 @@ fn message(app: AppHandle, body: Value) {
                 // The package for this system, or the release page to choose one.
                 let url = release.package_for_this_system().map(str::to_string).unwrap_or_else(|| release.page());
                 open_link(&app, &url);
+            }
+        }
+        "copyUpdateCommand" => {
+            if let Some(command) = ui(&shared(&app)).release.as_ref().and_then(|r| r.update_command()) {
+                copy(&app, &command, "Copied. Paste it in a terminal.");
             }
         }
         "saveJira" => save_jira(&app, text("site"), text("email"), text("token")),

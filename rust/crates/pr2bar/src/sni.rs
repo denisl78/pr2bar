@@ -45,7 +45,11 @@ impl ksni::Tray for SniTray {
         ToolTip { title: self.tooltip.clone(), ..Default::default() }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, x: i32, y: i32) {
+        // Where it was clicked, so that the window opens on that monitor. Some hosts send 0, 0.
+        if (x, y) != (0, 0) {
+            crate::app::clicked_at(x as f64, y as f64);
+        }
         on_main(&self.app, crate::app::toggle);
     }
 
