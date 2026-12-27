@@ -11,6 +11,8 @@ use tauri::AppHandle;
 
 pub struct SniTray {
     app: AppHandle,
+    /// Started while there was no host, next to an X11 tray icon: whichever can be seen is shown.
+    waiting: bool,
     icon: Icon,
     tooltip: String,
     summary: String,
@@ -43,6 +45,25 @@ impl ksni::Tray for SniTray {
 
     fn tool_tip(&self) -> ToolTip {
         ToolTip { title: self.tooltip.clone(), ..Default::default() }
+    }
+
+    // A host came, such as GNOME's AppIndicator extension loading after pr2bar started at login: this icon shows
+    // now, so the X11 one, which GNOME never shows, steps aside. It comes back if the host goes away.
+    fn watcher_online(&self) {
+        if std::env::var_os("PR2BAR_DEBUG").is_some() {
+            eprintln!("pr2bar: a StatusNotifier host appeared");
+        }
+        if self.waiting {
+            on_main(&self.app, |_| crate::xtray::set_visible(false));
+        }
+    }
+
+    /// Stays registered when the host restarts, such as after a GNOME Shell restart.
+    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+        if self.waiting {
+            on_main(&self.app, |_| crate::xtray::set_visible(true));
+        }
+        true // keep waiting for a host
     }
 
     fn activate(&mut self, x: i32, y: i32) {
@@ -84,18 +105,19 @@ impl ksni::Tray for SniTray {
         ]
     }
 
-    /// Stays registered when the host restarts, such as after a GNOME Shell restart.
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
-        true
-    }
 }
 
 static HANDLE: Mutex<Option<Handle<SniTray>>> = Mutex::new(None);
 
 /// Shows the icon. False if no host took it, so the caller can fall back to another kind.
-pub fn create(app: &AppHandle, rgba: &[u8], size: u32) -> bool {
-    let tray = SniTray { app: app.clone(), icon: argb(rgba, size), tooltip: "pr2bar".into(), summary: "Nothing ready to merge".into() };
-    match tray.spawn() {
+/// `wait`: no host yet. The icon is made anyway and shows once one appears.
+pub fn create(app: &AppHandle, rgba: &[u8], size: u32, wait: bool) -> bool {
+    let tray = SniTray { app: app.clone(), waiting: wait, icon: argb(rgba, size), tooltip: "pr2bar".into(), summary: "Nothing ready to merge".into() };
+    let result = if wait { tray.assume_sni_available(true).spawn() } else { tray.spawn() };
+    if std::env::var_os("PR2BAR_DEBUG").is_some() {
+        eprintln!("pr2bar: StatusNotifier icon {}: {}", if wait { "waiting for a host" } else { "with a host" }, if result.is_ok() { "started" } else { "failed" });
+    }
+    match result {
         Ok(handle) => {
             *HANDLE.lock().unwrap() = Some(handle);
             true
