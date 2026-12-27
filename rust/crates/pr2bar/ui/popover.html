@@ -313,7 +313,7 @@ const updatedOf = p => p.snapshot?.updatedAt || 0;
 const byRecent = (a, b) => isOver(a) - isOver(b) || updatedOf(b) - updatedOf(a) || a.addedAt - b.addedAt;
 const byStatus = (a, b) => ORDER[statusOf(a)] - ORDER[statusOf(b)] || a.addedAt - b.addedAt;
 function inGroup(id) {
-  const prs = model.prs.filter(p => (p.groupID || "") === id).sort(model.order === "recent" ? byRecent : byStatus);
+  const prs = model.prs.filter(p => (p.groupID || "") === id).sort(model.order === "status" ? byStatus : byRecent);
   // One that waits comes right after the one it waits for.
   const out = [], put = p => { if (out.includes(p)) return; out.push(p); prs.filter(o => blockerOf(o) === p).forEach(put); };
   prs.filter(p => !prs.includes(blockerOf(p))).forEach(put);
@@ -523,7 +523,9 @@ function section(id, group) {
 const ownerOf = p => p.repo.split("/").slice(0, -1).join("/") || p.repo;
 function ownerRows(prs) {
   const keyOf = p => `${p.host} ${ownerOf(p)}`, nameIn = k => k.slice(k.indexOf(" ") + 1);
-  const keys = [...new Set(prs.map(keyOf))].sort((a, b) => nameIn(a).localeCompare(nameIn(b)) || a.localeCompare(b));
+  // By name, or by their most recently changed pull request when the list is ordered that way.
+  const newest = k => Math.max(0, ...prs.filter(p => keyOf(p) === k && !isOver(p)).map(updatedOf));
+  const keys = [...new Set(prs.map(keyOf))].sort((a, b) => (model.order === "status" ? 0 : newest(b) - newest(a)) || nameIn(a).localeCompare(nameIn(b)) || a.localeCompare(b));
   if (keys.length < 2) return prs.map(prRow);
   // The same name on two services gets the service's name too.
   const named = name => keys.filter(k => nameIn(k) === name).length > 1;
@@ -581,7 +583,10 @@ function render() {
   else if (!model.prs.length && !model.groups.length) {
     list.replaceChildren(...foundList(), h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Click Add PR/MR, or copy one or more pull request links and press ⌘V here. Bitbucket, GitHub and GitLab are supported."));
   } else {
-    const ids = [...model.groups.map(g => g.id), ...(inGroup("").length ? [""] : [])].filter(id => !query || inGroup(id).some(prFits));
+    // Ordered by recent, groups come by their most recently changed open pull request; No group comes last.
+    const latest = id => Math.max(0, ...inGroup(id).filter(p => !isOver(p)).map(updatedOf));
+    const groups = model.order === "status" ? model.groups : [...model.groups].sort((a, b) => latest(b.id) - latest(a.id));
+    const ids = [...groups.map(g => g.id), ...(inGroup("").length ? [""] : [])].filter(id => !query || inGroup(id).some(prFits));
     const sections = ids.map(id => section(id, model.groups.find(g => g.id === id) || null));
     list.replaceChildren(...foundList(), ...sections, ...(query && !sections.length ? [noMatch()] : []));
   }
@@ -951,7 +956,7 @@ function renderSettings() {
         [[60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"]].map(([v, t]) => h("option", { value: v, selected: v === st.intervalSeconds }, t)))),
       h("label", { class: "opt", title: "Inside each group. One that waits for another always comes right after it." }, h("span", {}, "Order pull requests"),
         h("select", { onchange: e => send("setOrder", { order: e.target.value }) },
-          [["status", "By status"], ["recent", "Most recently changed first"]].map(([v, t]) => h("option", { value: v, selected: v === (model.order || "status") }, t)))),
+          [["status", "By status"], ["recent", "Most recently changed first"]].map(([v, t]) => h("option", { value: v, selected: v === (model.order || "recent") }, t)))),
       h("label", { class: "opt", title: "Then they leave the list at the next check. A group is through once each of it is merged or closed." }, h("span", {}, "Keep merged and closed ones"),
         h("select", { onchange: e => send("setKeepMerged", { keep: e.target.value === "group" ? "group" : +e.target.value }) },
           [[1, "For 1 hour"], [24, "For 1 day"], [168, "For 1 week"], ["group", "Until their group is through"], [0, "Until I remove them"]].map(([v, t]) => h("option", { value: v, selected: v === (model.find?.keepMerged ?? 1) }, t)))),
