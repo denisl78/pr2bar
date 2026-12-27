@@ -64,7 +64,9 @@ impl Client {
                     return None;
                 }
                 let at = service_date(n["created_at"].as_str());
-                Comment::new(n["author"]["name"].as_str(), at, n["body"].as_str().unwrap_or(""), format!("{}#note_{}", link.url(), int(&n["id"])?))
+                // Notes in a thread that can be resolved tell whether it is.
+                let open = (n["resolvable"].as_bool() == Some(true)).then(|| n["resolved"].as_bool() != Some(true));
+                Comment::new(n["author"]["name"].as_str(), at, n["body"].as_str().unwrap_or(""), format!("{}#note_{}", link.url(), int(&n["id"])?)).map(|c| c.with_open(open))
             });
             Some(notes.collect())
         })
