@@ -62,8 +62,8 @@ struct Prefs {
     find_days: u32,
     /// Take merged ones out of the list. Before keep_merged, the only choice: true for "after an hour", false for "never".
     clean_merged: bool,
-    /// How many hours merged ones stay in the list. 0 for always.
-    keep_merged: Option<u32>,
+    /// How long merged ones stay in the list.
+    keep_merged: Option<KeepMerged>,
     scope_note_off: bool,
     /// How pull requests are ordered in a group: "status", or "recent" for the most recently changed first.
     order: String,
@@ -84,10 +84,25 @@ impl Default for Prefs {
     }
 }
 
+/// How long merged pull requests stay in the list: so many hours (0 for always), or "group": until each of their
+/// group is merged or declined.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum KeepMerged {
+    Hours(u32),
+    Rule(GroupRule),
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum GroupRule {
+    #[serde(rename = "group")]
+    Group,
+}
+
 impl Prefs {
-    /// Hours merged ones stay, 0 for always. 1 by default.
-    fn keep_merged_hours(&self) -> u32 {
-        self.keep_merged.unwrap_or(if self.clean_merged { 1 } else { 0 })
+    /// For 1 hour by default. Before this choice, turning off "Remove merged ones" kept them.
+    fn keep_merged(&self) -> KeepMerged {
+        self.keep_merged.unwrap_or(KeepMerged::Hours(if self.clean_merged { 1 } else { 0 }))
     }
 
     fn path(store: &Store) -> std::path::PathBuf {
@@ -553,12 +568,16 @@ pub(crate) fn refresh(app: &AppHandle, only_new: bool) {
     push(app);
     let app = app.clone();
     std::thread::spawn(move || {
-        // The ones merged long enough ago: each shows as merged for a while first.
-        let hours = prefs(&shared).keep_merged_hours();
-        let cutoff = now() - f64::from(hours) * 3600.0;
-        if !only_new && hours > 0 && !state(&app).merged_before(cutoff).is_empty() {
+        // The ones merged long enough ago, or whose group is through: each shows as merged for a while first.
+        let (keep, at) = (prefs(&shared).keep_merged(), now());
+        let leaving = move |s: &AppState| match keep {
+            KeepMerged::Hours(0) => vec![],
+            KeepMerged::Hours(hours) => s.merged_before(at - f64::from(hours) * 3600.0),
+            KeepMerged::Rule(GroupRule::Group) => s.done(),
+        };
+        if !only_new && !leaving(&state(&app)).is_empty() {
             let _ = shared.store.edit(|s| {
-                let done = s.merged_before(cutoff);
+                let done = leaving(s);
                 s.remove(&done);
                 Ok::<_, std::io::Error>(())
             });
@@ -763,7 +782,7 @@ fn push(app: &AppHandle) {
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
-        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "keepMerged": p.keep_merged_hours(),
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "keepMerged": p.keep_merged(),
                  "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects, "jiraHidden": p.jira_hidden},
         "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira,
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
@@ -1121,11 +1140,15 @@ fn message(app: AppHandle, body: Value) {
             }
         }
         "setKeepMerged" => {
-            let hours = body.get("hours").and_then(Value::as_u64).unwrap_or(1).min(24 * 365) as u32;
+            let keep = match body.get("keep") {
+                Some(Value::String(rule)) if rule == "group" => KeepMerged::Rule(GroupRule::Group),
+                Some(hours) => KeepMerged::Hours(hours.as_u64().unwrap_or(1).min(24 * 365) as u32),
+                None => return,
+            };
             let shared = shared(&app);
             {
                 let mut p = shared.prefs.lock().unwrap();
-                p.keep_merged = Some(hours);
+                p.keep_merged = Some(keep);
                 p.save(&shared.store);
             }
             list_changed(&app);
@@ -1550,4 +1573,20 @@ fn save_jira(app: &AppHandle, site: String, email: String, token: String) {
             find(&app);
         }
     });
+}
+
+#[cfg(test)]
+mod keep_merged_tests {
+    use super::*;
+
+    #[test]
+    fn saved_as_hours_or_group() {
+        let read = |json: &str| serde_json::from_str::<Prefs>(json).unwrap().keep_merged();
+        assert!(read("{}") == KeepMerged::Hours(1), "an hour by default");
+        assert!(read(r#"{"cleanMerged": false}"#) == KeepMerged::Hours(0), "kept, as before");
+        assert!(read(r#"{"keepMerged": 24}"#) == KeepMerged::Hours(24));
+        assert!(read(r#"{"keepMerged": "group"}"#) == KeepMerged::Rule(GroupRule::Group));
+        let saved = serde_json::to_value(Prefs { keep_merged: Some(KeepMerged::Rule(GroupRule::Group)), ..Prefs::default() }).unwrap();
+        assert_eq!(saved["keepMerged"], "group");
+    }
 }

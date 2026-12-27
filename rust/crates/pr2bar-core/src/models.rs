@@ -326,10 +326,11 @@ impl AppState {
         Removed { groups: vec![], prs: gone }
     }
 
-    /// The merged ones that can go. In a group they stay until all of it is merged: until then they show how far it is.
+    /// The merged ones that can go. In a group they stay until each of it is merged or declined: until then they show how far it is.
     pub fn done(&self) -> Vec<String> {
         let merged = |p: &TrackedPr| p.status() == Some(Status::Merged);
-        let whole = |id: &String| self.prs.iter().filter(|p| p.group_id.as_ref() == Some(id)).all(merged);
+        // A group is through once each of its pull requests is merged or declined.
+        let whole = |id: &String| self.prs.iter().filter(|p| p.group_id.as_ref() == Some(id)).all(|p| p.status().is_some_and(Status::is_final));
         self.prs.iter().filter(|p| merged(p) && p.group_id.as_ref().is_none_or(whole)).map(|p| p.key.clone()).collect()
     }
 

@@ -1294,6 +1294,8 @@ fn merged_ones_that_can_go() {
     set(&mut s, 2, "MERGED");
     set(&mut s, 3, "OPEN");
     assert_eq!(done(&s), ["1"], "not closed ones, nor part of a group");
+    set(&mut s, 3, "CLOSED");
+    assert_eq!(done(&s), ["1", "3"], "the group is through: one merged, one declined");
     set(&mut s, 3, "MERGED");
     assert_eq!(done(&s), ["1", "3", "4"], "the whole group is merged");
 }
