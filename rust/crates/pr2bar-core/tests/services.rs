@@ -1270,6 +1270,49 @@ fn declining() {
     assert_eq!(all.last().unwrap(), &json!(["/api/v4/projects/42/merge_requests/5", "{\"state_event\":\"close\"}"]));
 }
 
+/// One whose repository was deleted: not ready any more, and gone after a day, unless it comes back.
+#[test]
+fn missing_ones() {
+    let mock = Mock::start();
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::with(Arc::new(|_: &str| Some(Credential { email: "me@example.com".into(), token: "good".into() })), Some(mock.base.clone()), Duration::ZERO);
+    let w = World { store: Store::open(dir.path()).unwrap(), refresher: Refresher::new(client), mock, _dir: dir };
+    let key = "bitbucket.org/acme/api/pull-requests/7";
+    w.add(&format!("https://{key}"), None);
+    let ready = open_pr();
+    w.mock.set(json!({format!("{P}7"): ready.clone()}));
+    w.run();
+    w.edit(|s| s.prs[0].snapshot.as_mut().unwrap().status = Status::Ready);
+    let ready_now = |w: &World| {
+        let s = w.store.read().unwrap();
+        s.prs.iter().filter(|p| s.is_ready(p)).count()
+    };
+    assert_eq!(ready_now(&w), 1);
+
+    w.mock.set(json!({format!("{P}7"): null}));
+    w.run();
+    let pr = w.pr(key);
+    assert!(pr.missing_since.is_some() && pr.error.is_some());
+    assert_eq!(ready_now(&w), 0, "not counted as ready on the icon");
+    assert!(!pr.is_finished(), "not gone yet: the token may get its access back");
+    let since = pr.missing_since;
+    w.run();
+    assert_eq!(w.pr(key).missing_since, since, "counted from the first time");
+
+    w.mock.set(json!({format!("{P}7"): ready}));
+    w.run();
+    assert_eq!((w.pr(key).missing_since, w.pr(key).error), (None, None), "back again");
+
+    w.mock.set(json!({format!("{P}7"): null}));
+    w.run();
+    w.edit(|s| s.prs[0].missing_since = Some(pr2bar_core::models::now() - pr2bar_core::models::GONE_AFTER - 60.0));
+    let state = w.store.read().unwrap();
+    assert!(state.prs[0].is_finished());
+    assert_eq!(state.finished_before(pr2bar_core::models::now() - 30.0), [key], "leaves like a closed one, from when it counted as gone");
+    assert!(state.finished_before(pr2bar_core::models::now() - 3600.0).is_empty(), "not before the chosen time");
+    assert_eq!(state.done(), [key]);
+}
+
 /// Bringing a branch up to date, on the services that can do it.
 #[test]
 fn updating() {

@@ -178,11 +178,28 @@ pub struct TrackedPr {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments_seen: Option<Timestamp>,
     /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    /// Since when the service has said it isn't there: deleted, or out of the token's reach. None once it is seen again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_since: Option<Timestamp>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// How long one has to be missing before it counts as gone, like a closed one. A token that lost access for a
+/// moment gets this long to get it back.
+pub const GONE_AFTER: f64 = 24.0 * 3600.0;
+
 impl TrackedPr {
+    /// When it counted as gone, if it does: a day after the service first said it isn't there.
+    pub fn gone_at(&self) -> Option<Timestamp> {
+        self.missing_since.map(|t| t + GONE_AFTER).filter(|at| *at <= now())
+    }
+
+    /// Merged, declined, or gone.
+    pub fn is_finished(&self) -> bool {
+        self.status().is_some_and(Status::is_final) || self.gone_at().is_some()
+    }
+
     /// "payments-api #12"
     pub fn label(&self) -> String {
         format!("{} #{}", self.repo.rsplit('/').next().unwrap_or(&self.repo), self.number)
@@ -292,7 +309,7 @@ impl AppState {
                     _ => result.unchanged.push(key),
                 }
             } else {
-                self.prs.push(TrackedPr { extra: Default::default(),
+                self.prs.push(TrackedPr { extra: Default::default(), missing_since: None,
                     key: key.clone(),
                     url: link.url(),
                     repo: link.repo(),
@@ -348,18 +365,20 @@ impl AppState {
     /// The merged and declined ones that can go. In a group they stay until each of it is merged or declined: until
     /// then they show how far it is.
     pub fn done(&self) -> Vec<String> {
-        let finished = |p: &TrackedPr| p.status().is_some_and(Status::is_final);
+        let finished = |p: &TrackedPr| p.is_finished();
         let whole = |id: &String| self.prs.iter().filter(|p| p.group_id.as_ref() == Some(id)).all(finished);
         self.prs.iter().filter(|p| finished(p) && p.group_id.as_ref().is_none_or(whole)).map(|p| p.key.clone()).collect()
     }
 
-    /// Merged and declined ones that ended before `cutoff`, in a group or not.
+    /// Merged, declined and gone ones that ended before `cutoff`, in a group or not.
     pub fn finished_before(&self, cutoff: Timestamp) -> Vec<String> {
         self.prs
             .iter()
-            .filter(|p| p.status().is_some_and(Status::is_final))
-            // When it changed last, which for a finished one is about when it ended; else when it was seen so.
-            .filter(|p| p.snapshot.as_ref().is_some_and(|s| s.updated_at.unwrap_or(s.fetched_at) <= cutoff))
+            .filter(|p| {
+                // When it changed last, which for a merged or closed one is about when it ended; else when it was seen so.
+                let ended = p.snapshot.as_ref().filter(|_| p.status().is_some_and(Status::is_final)).map(|s| s.updated_at.unwrap_or(s.fetched_at));
+                ended.or(p.gone_at()).is_some_and(|at| at <= cutoff)
+            })
             .map(|p| p.key.clone())
             .collect()
     }
@@ -410,7 +429,7 @@ impl AppState {
     }
 
     pub fn is_ready(&self, pr: &TrackedPr) -> bool {
-        pr.status() == Some(Status::Ready) && self.blocker(pr).is_none()
+        pr.status() == Some(Status::Ready) && pr.missing_since.is_none() && self.blocker(pr).is_none()
     }
 
     /// Returns false, and changes nothing, if the two would end up waiting for each other.

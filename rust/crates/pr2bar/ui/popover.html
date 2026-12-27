@@ -292,7 +292,8 @@ const SERVICE = { bitbucket: "Bitbucket", github: "GitHub", gitlab: "GitLab" };
 const serviceOf = p => /\/pull\/\d+$/.test(p.url) ? "github" : /\/merge_requests\/\d+$/.test(p.url) ? "gitlab" : "bitbucket";
 const nameOf = p => statusOf(p) === "declined" && serviceOf(p) !== "bitbucket" ? "Closed" : NAME[statusOf(p)];
 const labelOf = p => `${p.repo.split("/").pop()} #${p.number}`;
-const realStatus = p => p.snapshot?.status || "unknown";
+// One the service says isn't there any more shows no status: what it had is no longer true.
+const realStatus = p => p.missingSince ? "unknown" : p.snapshot?.status || "unknown";
 const isOver = p => ["merged", "declined"].includes(realStatus(p));
 // Merge order: the pull request this one still waits for.
 function blockerOf(p) {
@@ -355,7 +356,7 @@ function commentRows(p) {
 
 function prRow(p) {
   const s = p.snapshot, status = statusOf(p), open = expanded.has(p.key);
-  const why = p.error || (status === "waiting" ? waitText(blockerOf(p)) : s ? s.summary : "Checking");
+  const why = (p.error && p.missingSince ? `${p.error}. Gone if it stays so for a day` : p.error) || (status === "waiting" ? waitText(blockerOf(p)) : s ? s.summary : "Checking");
   const repo = p.repo.split("/").pop();
   const row = h("div", { class: "row", draggable: "true",
       ondragstart: e => { e.dataTransfer.setData("text/plain", p.url); e.dataTransfer.setData("application/x-pr", p.key); e.dataTransfer.effectAllowed = "copyMove"; } },
