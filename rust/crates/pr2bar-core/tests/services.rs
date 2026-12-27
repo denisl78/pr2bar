@@ -1239,6 +1239,12 @@ fn declining() {
     w.mock.set(json!({format!("POST {P}7/decline"): {"_code": 200, "_then": {format!("{P}7"): cloud_pr("DECLINED", false, 0, json!([]))}}}));
     assert_eq!(decline(key), None);
     assert_eq!(status(key), Some(Status::Declined), "shows as declined right away");
+    // And leaves the list like a merged one, by the same setting: after an hour by default, or once its group is through.
+    let now = pr2bar_core::models::now();
+    let state = w.store.read().unwrap();
+    assert!(state.finished_before(now - 3600.0).is_empty(), "not yet: it was closed a moment ago");
+    assert_eq!(state.finished_before(now + 1.0), [key]);
+    assert_eq!(state.done(), [key], "it has no group");
     let sent = w.mock.merges().len();
     assert_eq!(decline(key).as_deref(), Some("It was already declined"));
     assert_eq!(w.mock.merges().len(), sent, "nothing sent for one that is over");
@@ -1347,11 +1353,9 @@ fn merged_ones_that_can_go() {
     set(&mut s, 1, "CLOSED");
     set(&mut s, 2, "MERGED");
     set(&mut s, 3, "OPEN");
-    assert_eq!(done(&s), ["1"], "not closed ones, nor part of a group");
+    assert_eq!(done(&s), ["1", "2"], "merged and closed ones, but not part of a group that isn't through");
     set(&mut s, 3, "CLOSED");
-    assert_eq!(done(&s), ["1", "3"], "the group is through: one merged, one declined");
-    set(&mut s, 3, "MERGED");
-    assert_eq!(done(&s), ["1", "3", "4"], "the whole group is merged");
+    assert_eq!(done(&s), ["1", "2", "3", "4"], "the group is through: one merged, one closed");
 }
 
 #[test]
@@ -1366,12 +1370,13 @@ fn merged_long_enough_ago() {
         (snap.updated_at, snap.fetched_at) = (updated, fetched);
         s.prs[i].snapshot = Some(snap);
     };
-    let gone = |s: &AppState, cutoff: f64| s.merged_before(cutoff).iter().map(|k| k.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
+    let gone = |s: &AppState, cutoff: f64| s.finished_before(cutoff).iter().map(|k| k.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
     set(&mut s, 0, "MERGED", Some(100.0), 500.0);
-    set(&mut s, 1, "MERGED", Some(300.0), 500.0);
+    set(&mut s, 1, "CLOSED", Some(300.0), 500.0);
     set(&mut s, 2, "OPEN", Some(50.0), 500.0);
-    set(&mut s, 3, "MERGED", None, 150.0);
-    assert_eq!(gone(&s, 200.0), ["1", "4"], "by when it was merged, else when it was seen merged; in a group too, with open ones");
+    set(&mut s, 3, "CLOSED", None, 150.0);
+    assert_eq!(gone(&s, 200.0), ["1", "4"], "by when it ended, else when it was seen so; in a group too, with open ones");
+    assert_eq!(gone(&s, 400.0), ["1", "2", "4"], "a closed one too");
     assert_eq!(gone(&s, 50.0), Vec::<String>::new());
 }
 
