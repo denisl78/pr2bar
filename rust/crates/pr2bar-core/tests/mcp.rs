@@ -34,7 +34,7 @@ fn protocol() {
     let unknown = send(&s, json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "merge_pr"}}));
     assert_eq!(unknown["error"]["code"], -32602);
     let listed = send(&s, json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"}));
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 11);
     assert!(!tools().iter().any(|t| t["name"].as_str().unwrap().starts_with("merge")), "MCP has no merge tool");
 }
 
@@ -90,4 +90,42 @@ fn edits_the_list() {
     let (left, _) = call(&s, "list_prs", json!({}));
     assert_eq!(left["groups"][0]["group"], Value::Null);
     assert_eq!(left["groups"][0]["prs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn lists_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), None);
+    call(&s, "add_prs", json!({"links": ["https://bitbucket.org/acme/api/pull-requests/2", "https://github.com/acme/web/pull/1"], "group": "Checkout"}));
+    // What the app saves once it has read them.
+    let file = dir.path().join("prs.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let prs = saved["prs"].as_array_mut().unwrap();
+    let api = prs.iter_mut().find(|p| p["key"] == "bitbucket.org/acme/api/pull-requests/2").unwrap();
+    api["commentsSeen"] = json!(1767348120.0);
+    api["snapshot"] = json!({"title": "Payments", "status": "running", "summary": "", "author": "Me", "sourceBranch": "a", "targetBranch": "main",
+        "checks": [], "builds": {"passed": 0, "failed": 0, "running": 0}, "approvedBy": [], "changesRequestedBy": [], "fetchedAt": 1767348300.0, "comments": [
+        {"author": "Ana", "at": 1767348000.0, "text": "Port 8443 here too?", "url": "https://bitbucket.org/acme/api/pull-requests/2/_/diff#comment-1", "open": true},
+        {"author": "Bo", "at": 1767348120.0, "text": "liked", "url": "https://bitbucket.org/acme/api/pull-requests/2/_/diff#comment-2", "open": false},
+        {"author": "Ana", "at": 1767348240.0, "text": "One nit", "url": "https://bitbucket.org/acme/api/pull-requests/2/_/diff#comment-3"}]});
+    std::fs::write(&file, saved.to_string()).unwrap();
+
+    let (all, error) = call(&s, "list_comments", json!({}));
+    assert!(!error, "{all}");
+    assert_eq!(all["prs"].as_array().unwrap().len(), 1, "only pull requests with comments");
+    let api = &all["prs"][0];
+    assert_eq!(api["title"], "Payments");
+    assert_eq!(api["comments"][0], json!({"author": "Ana", "at": "2026-01-02T10:00:00Z", "text": "Port 8443 here too?",
+        "url": "https://bitbucket.org/acme/api/pull-requests/2/_/diff#comment-1", "unread": false, "unresolved": true}));
+    assert_eq!(api["comments"][2]["unread"], true);
+    assert!(api["comments"][2].get("unresolved").is_none(), "not said where the service doesn't tell");
+
+    let texts = |answer: &Value| answer["prs"][0]["comments"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(texts(&call(&s, "list_comments", json!({"which": "unread"})).0), ["One nit"]);
+    assert_eq!(texts(&call(&s, "list_comments", json!({"which": "unresolved", "group": "Checkout"})).0), ["Port 8443 here too?"]);
+
+    let (one, _) = call(&s, "list_comments", json!({"links": ["web#1", "https://github.com/acme/other/pull/9"]}));
+    assert_eq!(one["prs"], json!([{"url": "https://github.com/acme/web/pull/1", "title": null, "comments": []}]), "asked for, so listed even without comments");
+    assert_eq!(one["not_tracked"], json!(["https://github.com/acme/other/pull/9"]));
+    assert!(call(&s, "list_comments", json!({"group": "Nope"})).1, "an unknown group is an error");
 }

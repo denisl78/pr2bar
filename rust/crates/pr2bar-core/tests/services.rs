@@ -1294,8 +1294,31 @@ fn merged_ones_that_can_go() {
     set(&mut s, 2, "MERGED");
     set(&mut s, 3, "OPEN");
     assert_eq!(done(&s), ["1"], "not closed ones, nor part of a group");
+    set(&mut s, 3, "CLOSED");
+    assert_eq!(done(&s), ["1", "3"], "the group is through: one merged, one declined");
     set(&mut s, 3, "MERGED");
     assert_eq!(done(&s), ["1", "3", "4"], "the whole group is merged");
+}
+
+#[test]
+fn merged_long_enough_ago() {
+    let mut s = AppState::default();
+    let group = s.group_id_named("Search");
+    s.add(&PrLink::find("https://github.com/a/b/pull/1"), None, None);
+    s.add(&PrLink::find("https://github.com/a/b/pull/2 https://github.com/a/b/pull/3 https://github.com/a/b/pull/4"), group.as_deref(), None);
+    let set = |s: &mut AppState, i: usize, state: &str, updated: Option<f64>, fetched: f64| {
+        let answer = hub("CLEAN").pr(json!({"state": state})).json();
+        let mut snap = pr2bar_core::status::github(&answer["data"]["repository"], &[], false);
+        (snap.updated_at, snap.fetched_at) = (updated, fetched);
+        s.prs[i].snapshot = Some(snap);
+    };
+    let gone = |s: &AppState, cutoff: f64| s.merged_before(cutoff).iter().map(|k| k.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
+    set(&mut s, 0, "MERGED", Some(100.0), 500.0);
+    set(&mut s, 1, "MERGED", Some(300.0), 500.0);
+    set(&mut s, 2, "OPEN", Some(50.0), 500.0);
+    set(&mut s, 3, "MERGED", None, 150.0);
+    assert_eq!(gone(&s, 200.0), ["1", "4"], "by when it was merged, else when it was seen merged; in a group too, with open ones");
+    assert_eq!(gone(&s, 50.0), Vec::<String>::new());
 }
 
 #[test]

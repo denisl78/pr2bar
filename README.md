@@ -165,8 +165,9 @@ If it doesn't connect:
   this merges the target branch into it. On GitLab it rebases the branch, which rewrites its commits. The checks run again,
   and you get a notification when it's ready to merge. If you have the branch on your computer, pull it before you continue
   working. Bitbucket has no button for this.
-- Merged pull requests leave the list at the next check. In a group they stay until all of it is merged. To keep them, turn off
-  **Remove merged ones from the list** in Settings.
+- Merged pull requests stay in the list for an hour, then leave it at the next check, in a group or not. To keep them
+  for a day or a week, until each one of their group is merged or declined, or until you remove them, change
+  **Keep merged ones** in Settings.
 - The number on the panel icon is how many are ready to merge.
 - A speech bubble shows how many comments you haven't read. Click it to go to the first one. See [Comments](#comments).
 
@@ -230,7 +231,7 @@ In Settings, copy the Claude Code command or the JSON config for other tools. It
     claude mcp add --scope user pr2bar -- ~/.local/bin/pr2bar --mcp                                  # Linux, from source
     claude mcp add --scope user pr2bar -- /Applications/pr2bar.app/Contents/MacOS/pr2bar --mcp  # macOS
 
-Tools: `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`.
+Tools: `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`, `clear_merged`, `refresh_prs`, `list_comments`.
 The server only edits the list. It can't read your tokens or change anything on Bitbucket, GitHub or GitLab.
 
 ### Get back to the session behind a pull request

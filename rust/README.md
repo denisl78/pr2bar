@@ -159,8 +159,8 @@ Code, or a Project's instructions in the Claude desktop app.
 ### What agents can do
 
 `list_prs`, `add_prs`, `link_session`, `wait_for`, `remove_prs`, `move_prs`, `rename_group`, `remove_group`,
-`clear_merged`, `refresh_prs`. The MCP server only edits the list. It can't read your tokens, and it can't merge or
-change anything on Bitbucket, GitHub or GitLab.
+`clear_merged`, `refresh_prs`, `list_comments`. The MCP server only edits the list. It can't read your tokens, and it
+can't merge or change anything on Bitbucket, GitHub or GitLab.
 
 ## Build and test
 
