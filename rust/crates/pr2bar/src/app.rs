@@ -927,7 +927,8 @@ fn message(app: AppHandle, body: Value) {
                     .filter(|p| p.status() == Some(Status::Merged) && (id.is_empty() || p.group_id.as_deref() == Some(&id)))
                     .map(|p| p.key.clone())
                     .collect();
-                s.remove(&merged)
+                // A group this leaves empty goes too; Undo brings it back.
+                s.remove_finished(&merged)
             });
             removed(&app, gone);
         }

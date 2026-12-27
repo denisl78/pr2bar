@@ -129,3 +129,25 @@ fn lists_comments() {
     assert_eq!(one["not_tracked"], json!(["https://github.com/acme/other/pull/9"]));
     assert!(call(&s, "list_comments", json!({"group": "Nope"})).1, "an unknown group is an error");
 }
+
+#[test]
+fn clearing_merged_ones_removes_the_group_they_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), None);
+    call(&s, "add_prs", json!({"links": ["https://github.com/acme/web/pull/1", "https://github.com/acme/web/pull/2"], "group": "Done"}));
+    call(&s, "add_prs", json!({"links": ["https://github.com/acme/web/pull/3", "https://github.com/acme/web/pull/4"], "group": "Half"}));
+    let file = dir.path().join("prs.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for p in saved["prs"].as_array_mut().unwrap() {
+        let status = if p["key"].as_str().unwrap().ends_with("/4") { "running" } else { "merged" };
+        p["snapshot"] = json!({"title": "T", "status": status, "summary": "", "author": "Me", "sourceBranch": "a", "targetBranch": "main",
+            "checks": [], "builds": {"passed": 0, "failed": 0, "running": 0}, "approvedBy": [], "changesRequestedBy": [], "fetchedAt": 1.0});
+    }
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let (out, error) = call(&s, "clear_merged", json!({}));
+    assert!(!error, "{out}");
+    assert_eq!(out["removed"].as_array().unwrap().len(), 3);
+    assert_eq!(out["removed_groups"], json!(["Done"]), "Half still has an open one");
+    let (left, _) = call(&s, "list_prs", json!({}));
+    assert_eq!(left["groups"].as_array().unwrap().iter().map(|g| g["group"].clone()).collect::<Vec<_>>(), [json!("Half")]);
+}
