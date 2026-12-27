@@ -142,7 +142,7 @@ impl McpServer {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "pr2bar", "title": "pr2bar", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "The user's menu bar list of pull requests, organised into groups (one per piece of work). Bitbucket, GitHub and GitLab (merge requests) are supported. After opening a pull request for the user, offer to add it with add_prs.",
+                    "instructions": INSTRUCTIONS,
                 }))
             }
             "ping" => ok(json!({})),
@@ -525,6 +525,21 @@ fn utc(at: f64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
+/// What every agent is told when it connects, so that all of them group the same way, not only those set up with
+/// pr2bar's longer instructions.
+pub const INSTRUCTIONS: &str = "The user's menu bar list of pull requests, in groups, one per piece of work. Bitbucket, GitHub and GitLab (merge requests) are supported. After opening a pull request for the user, offer to add it with add_prs.
+
+Groups:
+- A single pull request with no related ones goes in no group: leave group empty.
+- Pull requests that belong to the same piece of work share a group, even across repos. When a second related one appears, call add_prs with both links and the group name; that moves the one already tracked.
+- Before making a group, call list_prs and reuse a group that already covers the work.
+- Name a group after the work, in 2 to 5 words, starting with the ticket key if there is one, such as \"PROJ-123 Checkout redesign\". Never a repo or branch name alone.
+
+Only change pull requests and groups of the current work. Don't use clear_merged, remove_group or rename_group unless the user asks.";
+
+/// The `group` field of add_prs.
+pub const GROUP_FIELD: &str = "The piece of work it belongs with, such as \"PROJ-123 Checkout redesign\". Leave empty for a single pull request with no related ones. Reuse a name from list_prs when the work already has a group; a new name makes a new group.";
+
 fn text_result(result: &Value) -> Value {
     let text = serde_json::to_string_pretty(result).unwrap_or_else(|_| "{}".into());
     json!({"content": [{"type": "text", "text": text}]})
@@ -594,9 +609,9 @@ pub fn tools() -> Vec<Value> {
                     "status": {"type": "string", "enum": ["ready", "running", "blocked", "conflict", "draft", "merged", "declined", "unknown"],
                                "description": "Only this status."}}), &[], true, false),
         tool("add_prs", "Add pull requests",
-             "Track one or more Bitbucket or GitHub pull requests or GitLab merge requests, optionally in a group. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
+             "Track one or more Bitbucket or GitHub pull requests or GitLab merge requests, optionally in a group. Give a group only for related pull requests of one piece of work. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
              json!({"links": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Bitbucket, GitHub or GitLab pull request links, also from a company's own server."},
-                    "group": text("Name of the group or piece of work, e.g. \"Checkout redesign\".")}), &["links"], false, false),
+                    "group": text(GROUP_FIELD)}), &["links"], false, false),
         tool("link_session", "Link to this session",
              "Connect tracked pull requests to this coding session, so the user can open it from the app. add_prs already does this for new ones; use this only for pull requests that were tracked before, when this session is the one that works on them.",
              json!({"links": links}), &["links"], false, false),
