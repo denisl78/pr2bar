@@ -1377,6 +1377,14 @@ fn merged_long_enough_ago() {
     set(&mut s, 3, "CLOSED", None, 150.0);
     assert_eq!(gone(&s, 200.0), ["1", "4"], "by when it ended, else when it was seen so; in a group too, with open ones");
     assert_eq!(gone(&s, 400.0), ["1", "2", "4"], "a closed one too");
+
+    // A group that loses its last one this way goes too; one that was empty already stays.
+    let _ = s.group_id_named("Next");
+    set(&mut s, 2, "MERGED", Some(100.0), 500.0);
+    let removed = s.remove_finished(&s.finished_before(400.0));
+    assert_eq!(removed.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Search"]);
+    assert_eq!(s.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Next"]);
+    assert!(s.prs.is_empty());
     assert_eq!(gone(&s, 50.0), Vec::<String>::new());
 }
 
