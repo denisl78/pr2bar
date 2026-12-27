@@ -1,7 +1,12 @@
 New in this version:
 
-- **Finished groups go away:** when the last pull request of a group leaves the list, merged or closed, the group goes
-  too, instead of staying as an empty group. A group that was empty already, such as a new one, stays.
+- **Builds with links:** open a pull request's merge checks to see each build of its newest commit, failed ones first.
+  Click one to open it on Bitbucket Pipelines, Jenkins, GitHub Actions or GitLab. Agents get the builds in `list_prs`.
+- **Deleted pull requests leave:** one whose repository is gone, or that the token can no longer see, stops counting as
+  ready and shows no old status. After a day of that it leaves the list like a closed one, unless it comes back.
+- **Most recent first:** pull requests, groups and workspace headings are ordered by their most recent change, unless
+  you chose By status in Settings.
+- **Clear merged tidies up:** Clear N merged also removes a group it leaves empty. Undo brings it back.
 
 **Linux:** download the `.deb` (Ubuntu 22.04 and later, Debian 12 and later) or the `.rpm` (Fedora 40 and later), then
 install it with `sudo apt install ./pr2bar_*_amd64.deb` or `sudo dnf install ./pr2bar-*.x86_64.rpm`, and open pr2bar
