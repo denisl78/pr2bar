@@ -311,6 +311,33 @@ impl Client {
         }
     }
 
+    pub(crate) fn bitbucket_decline(&self, link: &PrLink) -> Result<()> {
+        let url = if link.is_cloud() {
+            format!("{}/decline", self.cloud_base(link))
+        } else {
+            // Data Center refuses it unless it is the version the user saw.
+            let base = self.server_base(link);
+            let version = int(&self.get(&base, &link.host, None)?["version"]).ok_or(ServiceError::BadAnswer)?;
+            format!("{base}/decline?version={version}")
+        };
+        let cred = self.credentials(&link.host)?;
+        let request = self.authorized(self.write().post(&url), &cred).timeout(Duration::from_secs(30)).header("X-Atlassian-Token", "no-check");
+        let Ok(response) = request.send() else { return Err(ServiceError::DeclineUnclear) };
+        let Answer { code, json, .. } = read_answer(response);
+        let reason = json["error"]["message"].as_str().or_else(|| arr(&json["errors"]).first().and_then(|e| e["message"].as_str())).map(str::to_string);
+        match code {
+            200..=299 => Ok(()),
+            401 => Err(ServiceError::BadCredential),
+            403 if link.is_cloud() && reason.as_deref().is_some_and(|r| r.to_lowercase().contains("scope")) => {
+                Err(ServiceError::DeclineRefused("the token needs write:pullrequest:bitbucket".into()))
+            }
+            403 => Err(ServiceError::DeclineRefused(reason.unwrap_or_else(|| "only its author and reviewers may".into()))),
+            429 => Err(ServiceError::DeclineRefused("too many requests, try again later".into())),
+            400..=499 => Err(ServiceError::DeclineRefused(reason.unwrap_or_else(|| format!("error {code}")))),
+            _ => Err(ServiceError::DeclineUnclear),
+        }
+    }
+
     /// A 403 still means the token itself is valid, just narrowly scoped.
     pub(crate) fn bitbucket_verify(&self, host: &str, context_path: &str, credential: &Credential) -> Result<()> {
         let url = if host == "bitbucket.org" {

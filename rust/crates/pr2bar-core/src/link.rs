@@ -18,6 +18,14 @@ impl Service {
             Service::Bitbucket => "Bitbucket",
         }
     }
+
+    /// What the service calls ending a pull request without merging it.
+    pub fn decline_word(self) -> &'static str {
+        match self {
+            Service::Bitbucket => "Decline",
+            Service::Github | Service::Gitlab => "Close",
+        }
+    }
 }
 
 /// A pull request link, from Bitbucket Cloud, GitHub, GitLab, or a company's own server. GitLab calls them merge requests.

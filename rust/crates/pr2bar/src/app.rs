@@ -1178,6 +1178,7 @@ fn message(app: AppHandle, body: Value) {
             let head = body.get("head").and_then(Value::as_str).map(str::to_string);
             merge(&app, text("key"), head, text("target"));
         }
+        "decline" => decline(&app, text("key")),
         "updateBranch" => {
             let head = body.get("head").and_then(Value::as_str).map(str::to_string);
             update_branch(&app, text("key"), head, text("target"));
@@ -1263,6 +1264,20 @@ fn merge(app: &AppHandle, key: String, head: Option<String>, target: String) {
         }
         list_changed(&app);
         run_js(&app, &format!("app.mergeResult({}, {}, {needs_scope})", js(&key), js(problem)));
+    });
+}
+
+/// Declines a pull request after the user confirmed it, then tells the page how it went.
+fn decline(app: &AppHandle, key: String) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shared = shared(&app);
+        let problem = shared.refresher.decline(&shared.store, &key).unwrap_or_else(|_| Some("Couldn't save the list".into()));
+        if problem.is_none() {
+            toast(&app, "Closed", false);
+        }
+        list_changed(&app);
+        run_js(&app, &format!("app.mergeResult({}, {}, false)", js(&key), js(problem)));
     });
 }
 

@@ -43,6 +43,8 @@ pub enum ServiceError {
     MergeUnclear,
     UpdateRefused(String),
     UpdateUnclear,
+    DeclineRefused(String),
+    DeclineUnclear,
 }
 
 impl ServiceError {
@@ -74,6 +76,8 @@ impl ServiceError {
             Self::UpdateRefused(reason) => format!("{name} didn't update it: {reason}"),
             Self::UpdateUnclear => format!("{name} didn't confirm the update. Check the pull request before trying again"),
             Self::MergeUnclear => format!("{name} didn't confirm the merge. Check the pull request before trying again"),
+            Self::DeclineRefused(reason) => format!("{name} didn't {} it: {reason}", service.decline_word().to_lowercase()),
+            Self::DeclineUnclear => format!("{name} didn't confirm it. Check the pull request before trying again"),
         }
     }
 }
@@ -148,6 +152,15 @@ impl Client {
             Service::Github => self.github_merge(link, head),
             Service::Gitlab => self.gitlab_merge(link, head),
             Service::Bitbucket => self.bitbucket_merge(link),
+        }
+    }
+
+    /// Declines the pull request, or closes it on GitHub and GitLab, without merging. Sent once and never retried.
+    pub fn decline(&self, link: &PrLink) -> Result<()> {
+        match link.service {
+            Service::Github => self.github_decline(link),
+            Service::Gitlab => self.gitlab_decline(link),
+            Service::Bitbucket => self.bitbucket_decline(link),
         }
     }
 

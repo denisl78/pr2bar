@@ -1210,6 +1210,60 @@ fn unresolved_comments() {
     assert_eq!(open("gitlab.com/acme/web/-/merge_requests/5"), [("Note 1".into(), Some(true)), ("Note 2".into(), Some(false)), ("Note 3".into(), None)]);
 }
 
+/// Declining, or closing on GitHub and GitLab: sent once, only while it is open.
+#[test]
+fn declining() {
+    let mock = Mock::start();
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::with(
+        Arc::new(|h: &str| {
+            let (email, token) = match h {
+                "bitbucket.org" => ("me@example.com", "good"),
+                "gitlab.com" => ("", "gl"),
+                _ => ("", "gh"),
+            };
+            Some(Credential { email: email.into(), token: token.into() })
+        }),
+        Some(mock.base.clone()),
+        Duration::ZERO,
+    );
+    let w = World { store: Store::open(dir.path()).unwrap(), refresher: Refresher::new(client), mock, _dir: dir };
+    let decline = |key: &str| w.refresher.decline(&w.store, key).unwrap();
+    let status = |key: &str| w.pr(key).status();
+
+    // Bitbucket Cloud
+    let key = "bitbucket.org/acme/api/pull-requests/7";
+    w.add(&format!("https://{key}"), None);
+    w.mock.set(json!({format!("{P}7"): open_pr(), format!("POST {P}7/decline"): {"_code": 403, "_body": {"error": {"message": "You are not a reviewer"}}}}));
+    assert_eq!(decline(key).as_deref(), Some("Bitbucket didn't decline it: You are not a reviewer"));
+    w.mock.set(json!({format!("POST {P}7/decline"): {"_code": 200, "_then": {format!("{P}7"): cloud_pr("DECLINED", false, 0, json!([]))}}}));
+    assert_eq!(decline(key), None);
+    assert_eq!(status(key), Some(Status::Declined), "shows as declined right away");
+    let sent = w.mock.merges().len();
+    assert_eq!(decline(key).as_deref(), Some("It was already declined"));
+    assert_eq!(w.mock.merges().len(), sent, "nothing sent for one that is over");
+
+    // GitHub
+    let key = "github.com/acme/web/pull/7";
+    let route = "GQL acme/web/7";
+    w.add(&format!("https://{key}"), None);
+    w.mock.set(json!({route: hub("CLEAN").json(), "GQL close": {"data": {"closePullRequest": {"pullRequest": {"state": "CLOSED"}}}, "_then": {route: hub("CLEAN").pr(json!({"state": "CLOSED"})).json()}}}));
+    assert_eq!(decline(key), None);
+    assert_eq!(status(key), Some(Status::Declined));
+    let all = w.mock.merges();
+    assert_eq!(all.last().unwrap(), &json!(["GQL close", "{\"id\": \"PR_7\"}"]));
+
+    // GitLab, by the project's number
+    let key = "gitlab.com/acme/web/-/merge_requests/5";
+    let m = "/api/v4/projects/acme%2Fweb/merge_requests/5";
+    w.add(&format!("https://{key}"), None);
+    w.mock.set(json!({m: lab("mergeable", json!({})), "POST /api/v4/projects/42/merge_requests/5": {"_code": 200, "_then": {m: lab("not_open", json!({"state": "closed"}))}}}));
+    assert_eq!(decline(key), None);
+    assert_eq!(status(key), Some(Status::Declined));
+    let all = w.mock.merges();
+    assert_eq!(all.last().unwrap(), &json!(["/api/v4/projects/42/merge_requests/5", "{\"state_event\":\"close\"}"]));
+}
+
 /// Bringing a branch up to date, on the services that can do it.
 #[test]
 fn updating() {
