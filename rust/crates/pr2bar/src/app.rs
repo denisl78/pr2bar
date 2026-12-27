@@ -64,6 +64,8 @@ struct Prefs {
     clean_merged: bool,
     /// How long merged and closed ones stay in the list.
     keep_merged: Option<KeepMerged>,
+    /// The workspace headings under No group that are folded, as "host owner".
+    collapsed_owners: Vec<String>,
     scope_note_off: bool,
     /// How pull requests are ordered in a group: "status", or "recent" for the most recently changed first.
     order: String,
@@ -80,7 +82,7 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, keep_merged: None, scope_note_off: false, order: "recent".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, keep_merged: None, collapsed_owners: vec![], scope_note_off: false, order: "recent".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
     }
 }
 
@@ -782,7 +784,7 @@ fn push(app: &AppHandle) {
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
-        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "keepMerged": p.keep_merged(),
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "keepMerged": p.keep_merged(), "collapsedOwners": p.collapsed_owners,
                  "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects, "jiraHidden": p.jira_hidden},
         "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira,
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
@@ -966,6 +968,19 @@ fn message(app: AppHandle, body: Value) {
             if taken == Some(true) {
                 toast(&app, &format!("There is already a group called {name}"), false);
             }
+        }
+        "toggleOwner" => {
+            let (owner, collapsed) = (text("owner"), body.get("collapsed").and_then(Value::as_bool).unwrap_or(false));
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.collapsed_owners.retain(|o| *o != owner);
+                if collapsed && !owner.is_empty() {
+                    p.collapsed_owners.push(owner);
+                }
+                p.save(&shared.store);
+            }
+            push(&app);
         }
         "toggleGroup" => {
             let collapsed = body.get("collapsed").and_then(Value::as_bool).unwrap_or(false);

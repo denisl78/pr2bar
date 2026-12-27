@@ -57,7 +57,7 @@ svg { display: block; flex: none; }
 #list { padding: 0 6px 6px; }
 .group { padding-bottom: 6px; border-radius: 8px; }
 .group.drop { background: var(--hover); box-shadow: inset 0 0 0 1.5px var(--focus); }
-.owner { display: flex; gap: 6px; align-items: baseline; padding: 7px 4px 1px 9px; font-size: 11.5px; font-weight: 600; color: var(--second); }
+.owner { display: flex; gap: 6px; align-items: center; padding: 5px 4px 1px 3px; font-size: 11.5px; font-weight: 600; color: var(--second); }
 .owner .count { font-weight: 400; }
 .ghead { display: flex; align-items: center; height: 26px; padding: 0 4px 0 6px; gap: 4px; }
 .ghead .name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -532,7 +532,15 @@ function ownerRows(prs) {
   return keys.flatMap(k => {
     const mine = prs.filter(p => keyOf(p) === k), p = mine[0], name = ownerOf(p);
     const label = named(name) ? `${name} · ${SERVICE[serviceOf(p)]}` : name;
-    return [h("div", { class: "owner", title: `${SERVICE[serviceOf(p)]}, ${p.host}` }, h("span", { dir: "auto" }, label), h("span", { class: "count" }, String(mine.length))), ...mine.map(prRow)];
+    // Folded ones keep their pull requests: only the rows are hidden, and a filter still shows its matches.
+    const folded = (model.find?.collapsedOwners || []).includes(k) && !query;
+    const head = h("div", { class: "owner", title: `${SERVICE[serviceOf(p)]}, ${p.host}` },
+      h("button", { class: "chev" + (folded ? "" : " open"), "aria-expanded": String(!folded), "aria-label": label,
+        onclick: () => send("toggleOwner", { owner: k, collapsed: !folded }) }, I.chev()),
+      h("span", { dir: "auto" }, label),
+      folded ? h("span", { class: "dots" }, mine.slice(0, 12).map(x => h("span", { class: statusOf(x), title: nameOf(x) }, svg(12, 16, MARK[statusOf(x)]))))
+        : h("span", { class: "count" }, String(mine.length)));
+    return [head, ...(folded ? [] : mine.map(prRow))];
   });
 }
 function startRename(id) { renaming = id; render(); }
