@@ -1,4 +1,4 @@
-use pr2bar_core::mcp::{McpServer, tools};
+use pr2bar_core::mcp::{GROUP_FIELD, INSTRUCTIONS, McpServer, tools};
 use pr2bar_core::{AgentSession, Store};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -150,4 +150,29 @@ fn clearing_merged_ones_removes_the_group_they_empty() {
     assert_eq!(out["removed_groups"], json!(["Done"]), "Half still has an open one");
     let (left, _) = call(&s, "list_prs", json!({}));
     assert_eq!(left["groups"].as_array().unwrap().iter().map(|g| g["group"].clone()).collect::<Vec<_>>(), [json!("Half")]);
+}
+
+/// Every agent gets the grouping rules when it connects, and again in the field it fills in, not only agents set up
+/// with pr2bar's longer instructions.
+#[test]
+fn agents_are_told_how_to_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), None);
+    let init = send(&s, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}));
+    let told = init["result"]["instructions"].as_str().unwrap();
+    assert_eq!(told, INSTRUCTIONS);
+    for rule in [
+        "A single pull request with no related ones goes in no group: leave group empty.",
+        "call add_prs with both links and the group name",
+        "call list_prs and reuse a group that already covers the work",
+        "Never a repo or branch name alone.",
+        "Don't use clear_merged, remove_group or rename_group unless the user asks.",
+    ] {
+        assert!(told.contains(rule), "missing: {rule}");
+    }
+    let listed = send(&s, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let add = listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "add_prs").unwrap();
+    assert_eq!(add["inputSchema"]["properties"]["group"]["description"], GROUP_FIELD);
+    assert!(GROUP_FIELD.contains("Leave empty for a single pull request with no related ones."));
+    assert!(add["description"].as_str().unwrap().contains("Give a group only for related pull requests of one piece of work."));
 }
