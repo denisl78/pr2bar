@@ -57,6 +57,8 @@ svg { display: block; flex: none; }
 #list { padding: 0 6px 6px; }
 .group { padding-bottom: 6px; border-radius: 8px; }
 .group.drop { background: var(--hover); box-shadow: inset 0 0 0 1.5px var(--focus); }
+.owner { display: flex; gap: 6px; align-items: center; padding: 5px 4px 1px 3px; font-size: 11.5px; font-weight: 600; color: var(--second); }
+.owner .count { font-weight: 400; }
 .ghead { display: flex; align-items: center; height: 26px; padding: 0 4px 0 6px; gap: 4px; }
 .ghead .name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ghead .count { color: var(--second); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: 4px; }
@@ -89,6 +91,8 @@ svg { display: block; flex: none; }
 .tabs .talk { display: inline-flex; height: auto; padding: 0; margin-left: 7px; vertical-align: -1px; }
 .said { display: block; width: 100%; padding: 2.5px 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--second); }
 .said b { color: var(--text); font-weight: 600; }
+.talk.quiet { color: var(--second); font-weight: 500; }
+.said.old b { color: var(--second); font-weight: 500; }
 .acts { display: none; align-items: center; }
 .row:hover .acts, .row:focus-within .acts { display: flex; }
 .merge { height: 22px; padding: 0 9px; margin-right: 3px; font-size: 12px; white-space: nowrap; }
@@ -111,6 +115,10 @@ svg { display: block; flex: none; }
 .check .lab { flex: none; max-width: 60%; }
 .check .det { flex: 1; text-align: right; color: var(--second); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .check.bad .det { color: var(--text); }
+.builds { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+button.check.build { width: 100%; text-align: left; border-radius: 4px; }
+button.check.build:hover { background: var(--hover); }
+button.check.build .lab { text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 2px; }
 .meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; padding-top: 7px; border-top: 1px solid var(--line); color: var(--second); font-size: 11.5px; }
 .meta .branch { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
 .meta select { max-width: 150px; }
@@ -145,6 +153,8 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 .sec:first-child { border-top: 0; }
 .sec h2 { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
 .sec p { color: var(--second); font-size: 12px; margin-bottom: 8px; }
+.howto { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin: 0 0 6px; font-size: 12px; color: var(--second); }
+.howto code { word-break: break-all; }
 .sec code { font: 11px ui-monospace, Menlo, monospace; user-select: text; -webkit-user-select: text; }
 .sec h2.row2 { display: flex; align-items: center; } .sec h2.row2 span { flex: 1; }
 .agent { display: flex; gap: 8px; padding: 6px 0; align-items: flex-start; }
@@ -173,6 +183,8 @@ select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
 .btn { height: 25px; padding: 0 11px; border-radius: 6px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
 .btn:hover { background: var(--hover); }
 .btn.go { background: var(--focus); color: var(--on-focus, #fff); box-shadow: none; }
+.btn.stop { background: var(--conflict); color: #fff; box-shadow: none; }
+.link.stop { color: var(--conflict); }
 @media (prefers-color-scheme: dark) { .btn.go { color: #0b1a2b; } }
 .btn:disabled { opacity: .5; }
 .link { color: var(--focus); } .link:hover { text-decoration: underline; }
@@ -277,7 +289,7 @@ let model = { groups: [], prs: [], settings: {}, connections: [] };
 let target = "";                       // group that pasted links go to
 const expanded = new Set();
 let asking = null;                     // the merge waiting for its second click
-const merging = new Set(), updating = new Set(), mergeProblem = {};
+const merging = new Set(), updating = new Set(), declining = new Set(), mergeProblem = {};
 let folderAsk = null;                  // the issue whose project needs a folder: { key, project, text, problem }
 let renaming = null, inSettings = false, naming = false;
 let query = "", adding = false;   // the filter, and whether the row to add pull requests is open
@@ -288,7 +300,8 @@ const SERVICE = { bitbucket: "Bitbucket", github: "GitHub", gitlab: "GitLab" };
 const serviceOf = p => /\/pull\/\d+$/.test(p.url) ? "github" : /\/merge_requests\/\d+$/.test(p.url) ? "gitlab" : "bitbucket";
 const nameOf = p => statusOf(p) === "declined" && serviceOf(p) !== "bitbucket" ? "Closed" : NAME[statusOf(p)];
 const labelOf = p => `${p.repo.split("/").pop()} #${p.number}`;
-const realStatus = p => p.snapshot?.status || "unknown";
+// One the service says isn't there any more shows no status: what it had is no longer true.
+const realStatus = p => p.missingSince ? "unknown" : p.snapshot?.status || "unknown";
 const isOver = p => ["merged", "declined"].includes(realStatus(p));
 // Merge order: the pull request this one still waits for.
 function blockerOf(p) {
@@ -304,7 +317,7 @@ const updatedOf = p => p.snapshot?.updatedAt || 0;
 const byRecent = (a, b) => isOver(a) - isOver(b) || updatedOf(b) - updatedOf(a) || a.addedAt - b.addedAt;
 const byStatus = (a, b) => ORDER[statusOf(a)] - ORDER[statusOf(b)] || a.addedAt - b.addedAt;
 function inGroup(id) {
-  const prs = model.prs.filter(p => (p.groupID || "") === id).sort(model.order === "recent" ? byRecent : byStatus);
+  const prs = model.prs.filter(p => (p.groupID || "") === id).sort(model.order === "status" ? byStatus : byRecent);
   // One that waits comes right after the one it waits for.
   const out = [], put = p => { if (out.includes(p)) return; out.push(p); prs.filter(o => blockerOf(o) === p).forEach(put); };
   prs.filter(p => !prs.includes(blockerOf(p))).forEach(put);
@@ -331,22 +344,40 @@ function ago(t) {
 
 // Comments by other people since the pull request was last opened from here. The app keeps the newest 20.
 const unreadOf = p => p.commentsSeen == null ? [] : (p.snapshot?.comments || []).filter(c => c.at > p.commentsSeen);
+// Comments by other people in threads not resolved yet, read or not. Bitbucket and GitLab tell.
+const unresolvedOf = p => (p.snapshot?.comments || []).filter(c => c.open === true);
 const commentCount = n => n === 1 ? "1 new comment" : `${n}${n >= 20 ? "+" : ""} new comments`;
+const unresolvedCount = n => n === 1 ? "1 unresolved comment" : `${n} unresolved comments`;
 function talkButton(p) {
-  const unread = unreadOf(p), last = unread[unread.length - 1];
-  return last && h("button", { class: "talk", title: `${commentCount(unread.length)}\n${last.author}: ${last.text}`, "aria-label": `${commentCount(unread.length)}, the last by ${last.author}. Open`,
-    onclick: () => send("openComments", { key: p.key }) }, I.talk(), unread.length >= 20 ? "20+" : String(unread.length));
+  const unread = unreadOf(p), open = unresolvedOf(p), shown = unread.length ? unread : open, last = shown[shown.length - 1];
+  const label = unread.length ? commentCount(unread.length) + (open.some(c => !unread.includes(c)) ? `, ${unresolvedCount(open.length)}` : "") : unresolvedCount(open.length);
+  return last && h("button", { class: unread.length ? "talk" : "talk quiet", title: `${label}\n${last.author}: ${last.text}`, "aria-label": `${label}, the last by ${last.author}. Open`,
+    onclick: () => send("openComments", { key: p.key }) }, I.talk(), shown.length >= 20 ? "20+" : String(shown.length));
+}
+// Each build of the newest commit, failed ones first. A click opens it on the build server.
+const BUILD_ORDER = { fail: 0, pending: 1, unknown: 2, pass: 3, skipped: 4 };
+const BUILD_WORD = { fail: "Failed", pending: "Running", unknown: "Unknown", pass: "Passed", skipped: "Skipped" };
+function buildRows(p) {
+  const runs = (p.snapshot?.buildRuns || []).map((b, n) => [b, n]).sort((a, b) => BUILD_ORDER[a[0].state] - BUILD_ORDER[b[0].state]);
+  if (!runs.length || isOver(p)) return null;
+  return h("div", { class: "builds" }, runs.map(([b, n]) => {
+    const parts = [svg(12, 12, CHECK[b.state][1], CHECK[b.state][0]), h("span", { class: "lab", dir: "auto" }, b.name), h("span", { class: "det" }, BUILD_WORD[b.state])];
+    return b.url
+      ? h("button", { class: "check build" + (b.state === "fail" ? " bad" : ""), title: `Open ${b.name}`, onclick: () => send("openBuild", { key: p.key, n }) }, ...parts)
+      : h("div", { class: "check build" + (b.state === "fail" ? " bad" : "") }, ...parts);
+  }));
 }
 function commentRows(p) {
-  const unread = unreadOf(p);
-  return unread.length > 0 && h("div", { class: "meta", style: "display:block" },
-    unread.slice(-3).map(c => h("button", { class: "said", dir: "auto", title: c.text, onclick: () => send("openComments", { key: p.key }) }, h("b", {}, c.author), ` ${c.text}`)),
-    h("button", { class: "link", onclick: () => send("readComments", { key: p.key }) }, "Mark as read"));
+  const unread = unreadOf(p), open = unresolvedOf(p).filter(c => !unread.includes(c));
+  const rows = [...open.map(c => [c, false]), ...unread.map(c => [c, true])].sort((a, b) => a[0].at - b[0].at).slice(-3);
+  return rows.length > 0 && h("div", { class: "meta", style: "display:block" },
+    rows.map(([c, isNew]) => h("button", { class: isNew ? "said" : "said old", dir: "auto", title: isNew ? c.text : `Unresolved: ${c.text}`, onclick: () => send("openComments", { key: p.key }) }, h("b", {}, c.author), ` ${c.text}`)),
+    unread.length > 0 && h("button", { class: "link", onclick: () => send("readComments", { key: p.key }) }, "Mark as read"));
 }
 
 function prRow(p) {
   const s = p.snapshot, status = statusOf(p), open = expanded.has(p.key);
-  const why = p.error || (status === "waiting" ? waitText(blockerOf(p)) : s ? s.summary : "Checking");
+  const why = (p.error && p.missingSince ? `${p.error}. Gone if it stays so for a day` : p.error) || (status === "waiting" ? waitText(blockerOf(p)) : s ? s.summary : "Checking");
   const repo = p.repo.split("/").pop();
   const row = h("div", { class: "row", draggable: "true",
       ondragstart: e => { e.dataTransfer.setData("text/plain", p.url); e.dataTransfer.setData("application/x-pr", p.key); e.dataTransfer.effectAllowed = "copyMove"; } },
@@ -378,6 +409,16 @@ function askUpdate(p) {
   render();
   document.querySelector(".confirm .btn")?.focus({ focusVisible: false });
 }
+// Declining, or closing on GitHub and GitLab, ends it without merging. Asked twice too.
+// One word for all: Bitbucket calls it declining.
+const declineWord = () => "Close";
+const canDecline = p => !!p.snapshot && !isOver(p) && !p.error && !merging.has(p.key) && !updating.has(p.key) && !declining.has(p.key);
+function askDecline(p) {
+  delete mergeProblem[p.key];
+  asking = { key: p.key, decline: true, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch };
+  render();
+  document.querySelector(".confirm .btn")?.focus({ focusVisible: false });
+}
 function askMerge(p) {
   delete mergeProblem[p.key];
   asking = { key: p.key, head: p.snapshot.head ?? null, target: p.snapshot.targetBranch, how: p.snapshot.mergeMethod };
@@ -388,6 +429,11 @@ const HOW = { squash: "Squash and merge into", rebase: "Rebase and merge into", 
 function mergeArea(p) {
   if (merging.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Merging"));
   if (updating.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Updating"));
+  if (declining.has(p.key)) return h("div", { class: "confirm", role: "status" }, h("span", { class: "q" }, "Closing"));
+  if (asking?.key === p.key && asking.decline) return h("div", { class: "confirm", role: "group", "aria-label": `Confirm ${declineWord(p).toLowerCase()}` },
+    h("span", { class: "q", title: `${labelOf(p)} ends without being merged${serviceOf(p) === "bitbucket" ? ": Bitbucket declines it" : ""}. ${p.host === "bitbucket.org" ? "Bitbucket Cloud can't reopen it." : "It can be reopened later."}` }, `${declineWord(p)} ${labelOf(p)}?`),
+    h("button", { class: "btn", onclick: () => { asking = null; render(); } }, "Cancel"),
+    h("button", { class: "btn stop", onclick: () => { const a = asking; asking = null; declining.add(a.key); send("decline", { key: a.key }); render(); } }, declineWord(p)));
   if (asking?.key === p.key && asking.update) {
     const branch = p.snapshot.sourceBranch, q = asking.update === "rebase" ? `Rebase ${branch} onto ${asking.target}?` : `Merge ${asking.target} into ${branch}?`;
     return h("div", { class: "confirm", role: "group", "aria-label": "Confirm update" },
@@ -416,11 +462,13 @@ function details(p) {
     (s?.checks || []).map(c => h("div", { class: "check" + (c.state === "fail" ? " bad" : "") },
       svg(12, 12, CHECK[c.state][1], c.state === "fail" && !c.blocking ? "blocked" : CHECK[c.state][0]),
       h("span", { class: "lab", dir: "auto" }, c.label), h("span", { class: "det", dir: "auto" }, c.detail || ""))),
+    buildRows(p),
     commentRows(p),
     afterRow(p),
     h("div", { class: "meta", style: s?.checks?.length || commentRows(p) || afterRow(p) ? "" : "border:0;padding:0;margin:0" },
       h("span", { class: "branch", title: s ? `${s.sourceBranch} into ${s.targetBranch}, by ${s.author}` : "" }, s ? `${s.sourceBranch} into ${s.targetBranch}, ${s.author}` : "No details yet"),
       groupSelect(p.groupID || "", v => send("move", { keys: [p.key], groupID: v }), "Group")),
+    canDecline(p) && h("div", { class: "meta" }, h("span", {}), h("button", { class: "link stop", onclick: () => askDecline(p) }, `${declineWord(p)} ${serviceOf(p) === "gitlab" ? "merge" : "pull"} request`)),
     p.session && h("div", { class: "sess" },
       sessionApp(p) && h("button", { class: "link", onclick: () => send("openSession", { key: p.key }) }, `Open session in ${sessionApp(p)}`),
       p.session.claudeSession && h("button", { class: "link", onclick: () => send("copyResume", { key: p.key }) }, "Copy resume command")));
@@ -469,8 +517,35 @@ function section(id, group) {
       prs.length > 0 && iconButton(I.copy, "Copy all links", () => send("copy", { keys: prs.map(p => p.key) })),
       group && iconButton(I.more, "Group options", e => groupMenu(e.currentTarget, group, prs, merged))));
   }
-  if (!closed) shown.forEach(p => el.append(prRow(p)));
+  if (!closed && !group) ownerRows(shown).forEach(r => el.append(r));
+  else if (!closed) shown.forEach(p => el.append(prRow(p)));
   return el;
+}
+
+// Without a group, pull requests are shown by where they live: the Bitbucket workspace or Data Center project,
+// the GitHub owner, or the GitLab group. Only shown when there is more than one.
+const ownerOf = p => p.repo.split("/").slice(0, -1).join("/") || p.repo;
+function ownerRows(prs) {
+  const keyOf = p => `${p.host} ${ownerOf(p)}`, nameIn = k => k.slice(k.indexOf(" ") + 1);
+  // By name, or by their most recently changed pull request when the list is ordered that way.
+  const newest = k => Math.max(0, ...prs.filter(p => keyOf(p) === k && !isOver(p)).map(updatedOf));
+  const keys = [...new Set(prs.map(keyOf))].sort((a, b) => (model.order === "status" ? 0 : newest(b) - newest(a)) || nameIn(a).localeCompare(nameIn(b)) || a.localeCompare(b));
+  if (keys.length < 2) return prs.map(prRow);
+  // The same name on two services gets the service's name too.
+  const named = name => keys.filter(k => nameIn(k) === name).length > 1;
+  return keys.flatMap(k => {
+    const mine = prs.filter(p => keyOf(p) === k), p = mine[0], name = ownerOf(p);
+    const label = named(name) ? `${name} · ${SERVICE[serviceOf(p)]}` : name;
+    // Folded ones keep their pull requests: only the rows are hidden, and a filter still shows its matches.
+    const folded = (model.find?.collapsedOwners || []).includes(k) && !query;
+    const head = h("div", { class: "owner", title: `${SERVICE[serviceOf(p)]}, ${p.host}` },
+      h("button", { class: "chev" + (folded ? "" : " open"), "aria-expanded": String(!folded), "aria-label": label,
+        onclick: () => send("toggleOwner", { owner: k, collapsed: !folded }) }, I.chev()),
+      h("span", { dir: "auto" }, label),
+      folded ? h("span", { class: "dots" }, mine.slice(0, 12).map(x => h("span", { class: statusOf(x), title: nameOf(x) }, svg(12, 16, MARK[statusOf(x)]))))
+        : h("span", { class: "count" }, String(mine.length)));
+    return [head, ...(folded ? [] : mine.map(prRow))];
+  });
 }
 function startRename(id) { renaming = id; render(); }
 function renameField(group) {
@@ -503,7 +578,7 @@ function render() {
   if (inSettings) return;
   // Withdraw the question if the pull request changed while it was open.
   const asked = asking && model.prs.find(p => p.key === asking.key);
-  if (asking && !(asked && (asking.update ? canUpdate(asked) && asked.snapshot.update === asking.update : canMerge(asked)) && (asked.snapshot.head ?? null) === asking.head && asked.snapshot.targetBranch === asking.target)) asking = null;
+  if (asking && !(asked && (asking.decline ? canDecline(asked) : asking.update ? canUpdate(asked) && asked.snapshot.update === asking.update : canMerge(asked)) && (asked.snapshot.head ?? null) === asking.head && asked.snapshot.targetBranch === asking.target)) asking = null;
   const typing = ["paste", "filter"].find(id => document.activeElement === $(id)), top = $("scroll").scrollTop;
   if (target && !model.groups.some(g => g.id === target)) target = "";
   if (!naming) {
@@ -520,7 +595,10 @@ function render() {
   else if (!model.prs.length && !model.groups.length) {
     list.replaceChildren(...foundList(), h("div", { class: "empty" }, h("b", {}, "Nothing tracked yet"), "Click Add PR/MR, or copy one or more pull request links and press ⌘V here. Bitbucket, GitHub and GitLab are supported."));
   } else {
-    const ids = [...model.groups.map(g => g.id), ...(inGroup("").length ? [""] : [])].filter(id => !query || inGroup(id).some(prFits));
+    // Ordered by recent, groups come by their most recently changed open pull request; No group comes last.
+    const latest = id => Math.max(0, ...inGroup(id).filter(p => !isOver(p)).map(updatedOf));
+    const groups = model.order === "status" ? model.groups : [...model.groups].sort((a, b) => latest(b.id) - latest(a.id));
+    const ids = [...groups.map(g => g.id), ...(inGroup("").length ? [""] : [])].filter(id => !query || inGroup(id).some(prFits));
     const sections = ids.map(id => section(id, model.groups.find(g => g.id === id) || null));
     list.replaceChildren(...foundList(), ...sections, ...(query && !sections.length ? [noMatch()] : []));
   }
@@ -634,16 +712,17 @@ function issueList() {
     !model.jira && h("span", {}, "To see Jira issues too, ", h("button", { class: "link", onclick: connectJira }, "connect Jira"), ".")));
   return out;
 }
-function updateParts(u) {
+function updateParts(u, inList) {
   if (u.installing) return [h("span", {}, "Updating. pr2bar reopens by itself in a minute.")];
   return [h("span", {}, u.problem || `Version ${u.version} is available.`),
     u.problem && h("button", { class: "link", onclick: () => send("openUpdateLog") }, "Open log"),
     !u.problem && h("button", { class: "link", onclick: () => send("openRelease") }, "What's new"),
+    !u.problem && inList && u.command && h("button", { class: "link", onclick: showSettings }, "How to update"),
     h("button", { class: "link", onclick: () => send(u.installable ? "installUpdate" : "downloadUpdate") }, u.problem ? "Try again" : u.installable ? "Update" : "Download")].filter(Boolean);
 }
 function updateNote() {
   $("unote").hidden = !model.update;
-  if (model.update) $("unote").replaceChildren(...updateParts(model.update));
+  if (model.update) $("unote").replaceChildren(...updateParts(model.update, true));
   // A newer version was installed while this one runs.
   $("inote").hidden = !model.installed;
   if (model.installed) $("inote").replaceChildren(h("span", {}, `pr2bar ${model.installed} is installed. Restart to use it.`),
@@ -913,14 +992,18 @@ function renderSettings() {
         [[60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"], [900, "15 minutes"]].map(([v, t]) => h("option", { value: v, selected: v === st.intervalSeconds }, t)))),
       h("label", { class: "opt", title: "Inside each group. One that waits for another always comes right after it." }, h("span", {}, "Order pull requests"),
         h("select", { onchange: e => send("setOrder", { order: e.target.value }) },
-          [["status", "By status"], ["recent", "Most recently changed first"]].map(([v, t]) => h("option", { value: v, selected: v === (model.order || "status") }, t)))),
-      h("label", { class: "opt", title: "At the next check. In a group they stay until all of it is merged." }, h("span", {}, "Remove merged ones from the list"), h("input", { type: "checkbox", checked: !!model.find?.clean, onchange: e => send("setFind", { name: "cleanMerged", on: e.target.checked }) })),
+          [["status", "By status"], ["recent", "Most recently changed first"]].map(([v, t]) => h("option", { value: v, selected: v === (model.order || "recent") }, t)))),
+      h("label", { class: "opt", title: "Then they leave the list at the next check. A group is through once each of it is merged or closed." }, h("span", {}, "Keep merged and closed ones"),
+        h("select", { onchange: e => send("setKeepMerged", { keep: e.target.value === "group" ? "group" : +e.target.value }) },
+          [[1, "For 1 hour"], [24, "For 1 day"], [168, "For 1 week"], ["group", "Until their group is through"], [0, "Until I remove them"]].map(([v, t]) => h("option", { value: v, selected: v === (model.find?.keepMerged ?? 1) }, t)))),
       toggle("Notify me when a status changes", st.notifications, "setNotifications"),
       h("label", { class: "opt" }, h("span", {}, "Notify me when someone comments"), h("input", { type: "checkbox", checked: !!model.find?.comments, onchange: e => send("setFind", { name: "commentNotify", on: e.target.checked }) })),
       model.notificationsBlocked && st.notifications && blockedNote(),
       toggle("Open at login", model.launchAtLogin, "setLogin")),
     h("div", { class: "sec" }, h("h2", {}, `Version ${model.version || ""}`),
       model.update && h("div", { class: "note", style: "margin:4px 0 6px" }, updateParts(model.update)),
+      model.update?.command && h("div", { class: "howto" }, h("span", {}, "To update, run in a terminal:"),
+        h("code", {}, model.update.command), h("button", { class: "link", onclick: () => send("copyUpdateCommand") }, "Copy command")),
       model.update?.installable && !model.update.installing && h("p", {}, "It is built on this Mac, like the first install. macOS may ask about your saved token afterwards: choose Always Allow."),
       toggle("Check for new versions once a day", model.checkForUpdates, "setUpdates"),
       h("div", { class: "links" }, h("button", { class: "link", onclick: () => send("checkUpdate") }, "Check now"), h("button", { class: "link", onclick: showGuide }, "Open the setup guide"))));
@@ -950,7 +1033,7 @@ const app = {
     if (inSettings) renderSettings();
   },
   mergeResult(key, problem, scope) {
-    merging.delete(key); updating.delete(key);
+    merging.delete(key); updating.delete(key); declining.delete(key);
     if (problem) mergeProblem[key] = { text: problem, scope };
     if (!renaming) render();
   },

@@ -5,7 +5,7 @@ use crate::comments::Comment;
 use crate::discovery::{Findings, FoundPr, Search, service_date};
 use crate::json::{arr, int};
 use crate::link::PrLink;
-use crate::models::{Builds, Snapshot};
+use crate::models::{BuildRun, Builds, CheckState, Snapshot};
 use crate::status;
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
@@ -57,16 +57,29 @@ impl Client {
         let checks = detail(format!("{base}/mergeability/checks?pagelen=50"))?;
         let statuses = detail(format!("{base}/statuses?pagelen=50"))?;
         let mut builds = Builds::default();
+        let mut runs = vec![];
         for item in statuses.as_ref().map(|s| arr(&s["values"])).unwrap_or(&[]) {
-            match item["state"].as_str().unwrap_or("") {
-                "SUCCESSFUL" => builds.passed += 1,
-                "FAILED" => builds.failed += 1,
-                "INPROGRESS" => builds.running += 1,
-                _ => {} // STOPPED
-            }
+            let state = match item["state"].as_str().unwrap_or("") {
+                "SUCCESSFUL" => {
+                    builds.passed += 1;
+                    CheckState::Pass
+                }
+                "FAILED" => {
+                    builds.failed += 1;
+                    CheckState::Fail
+                }
+                "INPROGRESS" => {
+                    builds.running += 1;
+                    CheckState::Pending
+                }
+                _ => CheckState::Skipped, // STOPPED
+            };
+            let name = item["name"].as_str().filter(|n| !n.is_empty()).or(item["key"].as_str()).unwrap_or("Build");
+            runs.push(BuildRun::new(name, state, item["url"].as_str()));
         }
         let mergeability = checks.filter(|c| !c["values"].is_null());
         let mut snapshot = status::cloud(&pr, mergeability.as_ref(), builds);
+        snapshot.build_runs = runs;
         snapshot.comments = self.cloud_comments(link, &base, &pr);
         Ok(snapshot)
     }
@@ -78,7 +91,8 @@ impl Client {
                 Ok(self.get(&format!("{root}/2.0/user"), &link.host, None)?["uuid"].as_str().map(str::to_string))
             })?;
             let answer = self.get(&format!("{base}/comments?sort=-created_on&pagelen=50"), &link.host, None).ok()?;
-            let comments = answer["values"].as_array()?.iter().filter_map(|c| {
+            let values = answer["values"].as_array()?;
+            let comments = values.iter().filter_map(|c| {
                 let by = &c["user"];
                 let hidden = c["deleted"].as_bool() == Some(true) || c["pending"].as_bool() == Some(true);
                 if hidden || by["uuid"].as_str() == Some(&me) || by["type"].as_str() == Some("app_user") {
@@ -86,12 +100,26 @@ impl Client {
                 }
                 let at = service_date(c["created_on"].as_str());
                 let url = format!("{}/_/diff#comment-{}", link.url(), int(&c["id"])?);
-                Comment::new(by["display_name"].as_str(), at, c["content"]["raw"].as_str().unwrap_or(""), url)
+                Comment::new(by["display_name"].as_str(), at, c["content"]["raw"].as_str().unwrap_or(""), url).map(|n| n.with_open(cloud_open(values, c)))
             });
             Some(comments.collect())
         })
     }
 
+}
+
+/// Whether the thread of a Bitbucket Cloud comment is unresolved. Its first comment says, in `resolution`.
+/// None when that first comment isn't among those read.
+fn cloud_open(all: &[Value], comment: &Value) -> Option<bool> {
+    let mut c = comment;
+    for _ in 0..50 {
+        let Some(parent) = int(&c["parent"]["id"]) else { return Some(c["resolution"].is_null()) };
+        c = all.iter().find(|o| int(&o["id"]) == Some(parent))?;
+    }
+    None
+}
+
+impl Client {
     // Data Center
 
     pub(crate) fn server(&self, link: &PrLink) -> Result<Snapshot> {
@@ -104,18 +132,38 @@ impl Client {
         if pr["state"].as_str() != Some("OPEN") {
             return Ok(status::server(&pr, None, Builds::default()));
         }
-        let (merge, stats) = std::thread::scope(|s| {
+        let (merge, list) = std::thread::scope(|s| {
             let merge = s.spawn(|| self.optional(&format!("{base}/merge"), &link.host));
-            let stats = match pr["fromRef"]["latestCommit"].as_str() {
-                Some(commit) => self.optional(&format!("{root}/rest/build-status/1.0/commits/stats/{}", self.escape(commit)), &link.host),
+            // Each build of the newest commit, with its link; the counts come from the same list.
+            let list = match pr["fromRef"]["latestCommit"].as_str() {
+                Some(commit) => self.optional(&format!("{root}/rest/build-status/1.0/commits/{}?limit=100", self.escape(commit)), &link.host),
                 None => Ok(None),
             };
-            (merge.join().unwrap_or(Err(ServiceError::Offline)), stats)
+            (merge.join().unwrap_or(Err(ServiceError::Offline)), list)
         });
-        let stats = stats?;
-        let count = |key: &str| stats.as_ref().and_then(|s| int(&s[key])).unwrap_or(0) as u32;
-        let builds = Builds { passed: count("successful"), failed: count("failed"), running: count("inProgress") };
+        let mut builds = Builds::default();
+        let mut runs = vec![];
+        for item in list?.as_ref().map(|l| arr(&l["values"])).unwrap_or(&[]) {
+            let state = match item["state"].as_str().unwrap_or("") {
+                "SUCCESSFUL" => {
+                    builds.passed += 1;
+                    CheckState::Pass
+                }
+                "FAILED" => {
+                    builds.failed += 1;
+                    CheckState::Fail
+                }
+                "INPROGRESS" => {
+                    builds.running += 1;
+                    CheckState::Pending
+                }
+                _ => CheckState::Unknown,
+            };
+            let name = item["name"].as_str().filter(|n| !n.is_empty()).or(item["key"].as_str()).unwrap_or("Build");
+            runs.push(BuildRun::new(name, state, item["url"].as_str()));
+        }
         let mut snapshot = status::server(&pr, merge?.as_ref(), builds);
+        snapshot.build_runs = runs;
         // Bitbucket names the token's user in every answer.
         let me = headers.get("X-AUSERNAME").and_then(|v| v.to_str().ok()).map(|v| percent_decode_str(v).decode_utf8_lossy().into_owned());
         snapshot.comments = me.and_then(|me| self.server_comments(link, &base, &pr, &me));
@@ -128,10 +176,12 @@ impl Client {
         self.comments(base, count, &pr["updatedDate"], || {
             let answer = self.get(&format!("{base}/activities?limit=100"), &link.host, None).ok()?;
             // Replies are inside the comment they answer, and each may also be an activity of its own.
-            let mut waiting: Vec<&Value> = answer["values"].as_array()?.iter().map(|a| &a["comment"]).filter(|c| !c.is_null()).collect();
+            // Each comes with whether its thread is unresolved, which only the first comment of a thread says (Bitbucket 8.9 and later).
+            let mut waiting: Vec<(&Value, Option<bool>)> =
+                answer["values"].as_array()?.iter().map(|a| &a["comment"]).filter(|c| !c.is_null()).map(|c| (c, c["threadResolved"].as_bool().map(|r| !r))).collect();
             let (mut seen, mut out) = (HashSet::new(), vec![]);
-            while let Some(c) = waiting.pop() {
-                waiting.extend(arr(&c["comments"]));
+            while let Some((c, open)) = waiting.pop() {
+                waiting.extend(arr(&c["comments"]).iter().map(|r| (r, open)));
                 let (Some(id), by) = (int(&c["id"]), &c["author"]) else { continue };
                 let mine = by["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(me));
                 if !seen.insert(id) || mine || by["type"].as_str() == Some("SERVICE") {
@@ -139,7 +189,7 @@ impl Client {
                 }
                 let at = int(&c["createdDate"]).map(|ms| ms as f64 / 1000.0);
                 let url = format!("{}/overview?commentId={id}", link.url());
-                out.extend(Comment::new(by["displayName"].as_str(), at, c["text"].as_str().unwrap_or(""), url));
+                out.extend(Comment::new(by["displayName"].as_str(), at, c["text"].as_str().unwrap_or(""), url).map(|n| n.with_open(open)));
             }
             Some(out)
         })
@@ -291,6 +341,33 @@ impl Client {
             429 => Err(ServiceError::MergeRefused("too many requests, try again later".into())),
             400..=499 => Err(ServiceError::MergeRefused(reason.unwrap_or_else(|| format!("error {code}")))),
             _ => Err(ServiceError::MergeUnclear), // it may still have gone through
+        }
+    }
+
+    pub(crate) fn bitbucket_decline(&self, link: &PrLink) -> Result<()> {
+        let url = if link.is_cloud() {
+            format!("{}/decline", self.cloud_base(link))
+        } else {
+            // Data Center refuses it unless it is the version the user saw.
+            let base = self.server_base(link);
+            let version = int(&self.get(&base, &link.host, None)?["version"]).ok_or(ServiceError::BadAnswer)?;
+            format!("{base}/decline?version={version}")
+        };
+        let cred = self.credentials(&link.host)?;
+        let request = self.authorized(self.write().post(&url), &cred).timeout(Duration::from_secs(30)).header("X-Atlassian-Token", "no-check");
+        let Ok(response) = request.send() else { return Err(ServiceError::DeclineUnclear) };
+        let Answer { code, json, .. } = read_answer(response);
+        let reason = json["error"]["message"].as_str().or_else(|| arr(&json["errors"]).first().and_then(|e| e["message"].as_str())).map(str::to_string);
+        match code {
+            200..=299 => Ok(()),
+            401 => Err(ServiceError::BadCredential),
+            403 if link.is_cloud() && reason.as_deref().is_some_and(|r| r.to_lowercase().contains("scope")) => {
+                Err(ServiceError::DeclineRefused("the token needs write:pullrequest:bitbucket".into()))
+            }
+            403 => Err(ServiceError::DeclineRefused(reason.unwrap_or_else(|| "only its author and reviewers may".into()))),
+            429 => Err(ServiceError::DeclineRefused("too many requests, try again later".into())),
+            400..=499 => Err(ServiceError::DeclineRefused(reason.unwrap_or_else(|| format!("error {code}")))),
+            _ => Err(ServiceError::DeclineUnclear),
         }
     }
 

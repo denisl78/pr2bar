@@ -14,8 +14,8 @@ class H(BaseHTTPRequestHandler):
     def graphql(self, asked):
         """GitHub answers every query at one address, so routes are named after what was asked. A list is answered one by one."""
         q, v = asked["query"], asked.get("variables", {})
-        key = "GQL search" if "search(" in q else "GQL viewer" if "viewer {" in q else "GQL enqueue" if "enqueuePullRequest" in q else "GQL update" if "updatePullRequestBranch" in q else "GQL %s/%s/%s%s" % (v["owner"], v["name"], v["number"], " " + v["after"] if "after" in v else "")
-        if key in ("GQL enqueue", "GQL update"): R.setdefault("merges", []).append([key, json.dumps(v)])
+        key = "GQL search" if "search(" in q else "GQL viewer" if "viewer {" in q else "GQL enqueue" if "enqueuePullRequest" in q else "GQL update" if "updatePullRequestBranch" in q else "GQL close" if "closePullRequest" in q else "GQL %s/%s/%s%s" % (v["owner"], v["name"], v["number"], " " + v["after"] if "after" in v else "")
+        if key in ("GQL enqueue", "GQL update", "GQL close"): R.setdefault("merges", []).append([key, json.dumps(v)])
         if key == "GQL search": R["searched"] = v
         R["asked " + key] = R.get("asked " + key, 0) + 1
         r = R.get(key, {"data": {"repository": None}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]})

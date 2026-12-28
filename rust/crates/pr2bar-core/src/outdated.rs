@@ -31,6 +31,35 @@ pub fn is_outdated(cmdline: &[String], exe: &str, current: &str) -> bool {
     is_mcp && (exe.ends_with(" (deleted)") || exe != current)
 }
 
+/// Whether a running `pr2bar --mcp` can never move to the new version: its program was deleted and nothing was put
+/// back at its path, such as a copy in ~/.local/bin that was removed. One whose path has a program again moves to it
+/// by itself at its next request.
+pub fn is_stranded(cmdline: &[String], exe: &str) -> bool {
+    let Some(path) = exe.strip_suffix(" (deleted)") else { return false };
+    is_outdated(cmdline, exe, path) && !Path::new(path).is_file()
+}
+
+/// Ends the MCP servers of this user that can never move to the new version: left running, they would keep
+/// rewriting the list in their old way, dropping what the new version saves. Returns them counted by agent.
+/// The agent shows pr2bar as stopped, and reconnecting it starts the new version.
+pub fn end_stranded() -> BTreeMap<&'static str, usize> {
+    let mut ended = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else { return ended };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let Some(cmdline) = cmdline(pid) else { continue };
+        let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else { continue }; // another user's: not readable
+        if !is_stranded(&cmdline, &exe.to_string_lossy()) {
+            continue;
+        }
+        let agent = agent_name(&ancestors(pid));
+        if std::process::Command::new("kill").arg("-TERM").arg(pid.to_string()).status().is_ok_and(|s| s.success()) {
+            *ended.entry(agent).or_insert(0) += 1;
+        }
+    }
+    ended
+}
+
 /// True when this program was replaced by an update while it ran.
 pub fn this_one_is_outdated() -> bool {
     std::fs::read_link("/proc/self/exe").is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
@@ -111,6 +140,19 @@ mod tests {
         assert!(!is_outdated(&args(&["/usr/bin/pr2bar", "--mcp"]), "/usr/bin/pr2bar", current), "the same program");
         assert!(!is_outdated(&args(&["/usr/bin/pr2bar"]), "/usr/bin/pr2bar (deleted)", current), "the app itself isn't an MCP server");
         assert!(!is_outdated(&args(&["/usr/bin/vim", "--mcp"]), "/usr/bin/vim (deleted)", current), "another program");
+    }
+
+    #[test]
+    fn which_can_never_move_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().join("pr2bar");
+        std::fs::write(&there, "").unwrap();
+        let there = there.to_string_lossy().to_string();
+        let gone = dir.path().join("gone/pr2bar").to_string_lossy().to_string();
+        assert!(is_stranded(&args(&[&gone, "--mcp"]), &format!("{gone} (deleted)")), "deleted, and nothing at its path");
+        assert!(!is_stranded(&args(&[&there, "--mcp"]), &format!("{there} (deleted)")), "a new program at its path: it moves to it");
+        assert!(!is_stranded(&args(&[&gone, "--mcp"]), &gone), "not deleted");
+        assert!(!is_stranded(&args(&[&gone]), &format!("{gone} (deleted)")), "the app itself");
     }
 
     #[test]

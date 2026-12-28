@@ -1,4 +1,4 @@
-use pr2bar_core::mcp::{McpServer, tools};
+use pr2bar_core::mcp::{GROUP_FIELD, INSTRUCTIONS, McpServer, tools};
 use pr2bar_core::{AgentSession, Store};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -34,7 +34,7 @@ fn protocol() {
     let unknown = send(&s, json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "merge_pr"}}));
     assert_eq!(unknown["error"]["code"], -32602);
     let listed = send(&s, json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"}));
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 11);
     assert!(!tools().iter().any(|t| t["name"].as_str().unwrap().starts_with("merge")), "MCP has no merge tool");
 }
 
@@ -90,4 +90,89 @@ fn edits_the_list() {
     let (left, _) = call(&s, "list_prs", json!({}));
     assert_eq!(left["groups"][0]["group"], Value::Null);
     assert_eq!(left["groups"][0]["prs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn lists_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), None);
+    call(&s, "add_prs", json!({"links": ["https://bitbucket.org/acme/api/pull-requests/2", "https://github.com/acme/web/pull/1"], "group": "Checkout"}));
+    // What the app saves once it has read them.
+    let file = dir.path().join("prs.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let prs = saved["prs"].as_array_mut().unwrap();
+    let api = prs.iter_mut().find(|p| p["key"] == "bitbucket.org/acme/api/pull-requests/2").unwrap();
+    api["commentsSeen"] = json!(1767348120.0);
+    api["snapshot"] = json!({"title": "Payments", "status": "running", "summary": "", "author": "Me", "sourceBranch": "a", "targetBranch": "main",
+        "checks": [], "builds": {"passed": 0, "failed": 0, "running": 0}, "approvedBy": [], "changesRequestedBy": [], "fetchedAt": 1767348300.0, "comments": [
+        {"author": "Ana", "at": 1767348000.0, "text": "Port 8443 here too?", "url": "https://bitbucket.org/acme/api/pull-requests/2/_/diff#comment-1", "open": true},
+        {"author": "Bo", "at": 1767348120.0, "text": "liked", "url": "https://bitbucket.org/acme/api/pull-requests/2/_/diff#comment-2", "open": false},
+        {"author": "Ana", "at": 1767348240.0, "text": "One nit", "url": "https://bitbucket.org/acme/api/pull-requests/2/_/diff#comment-3"}]});
+    std::fs::write(&file, saved.to_string()).unwrap();
+
+    let (all, error) = call(&s, "list_comments", json!({}));
+    assert!(!error, "{all}");
+    assert_eq!(all["prs"].as_array().unwrap().len(), 1, "only pull requests with comments");
+    let api = &all["prs"][0];
+    assert_eq!(api["title"], "Payments");
+    assert_eq!(api["comments"][0], json!({"author": "Ana", "at": "2026-01-02T10:00:00Z", "text": "Port 8443 here too?",
+        "url": "https://bitbucket.org/acme/api/pull-requests/2/_/diff#comment-1", "unread": false, "unresolved": true}));
+    assert_eq!(api["comments"][2]["unread"], true);
+    assert!(api["comments"][2].get("unresolved").is_none(), "not said where the service doesn't tell");
+
+    let texts = |answer: &Value| answer["prs"][0]["comments"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(texts(&call(&s, "list_comments", json!({"which": "unread"})).0), ["One nit"]);
+    assert_eq!(texts(&call(&s, "list_comments", json!({"which": "unresolved", "group": "Checkout"})).0), ["Port 8443 here too?"]);
+
+    let (one, _) = call(&s, "list_comments", json!({"links": ["web#1", "https://github.com/acme/other/pull/9"]}));
+    assert_eq!(one["prs"], json!([{"url": "https://github.com/acme/web/pull/1", "title": null, "comments": []}]), "asked for, so listed even without comments");
+    assert_eq!(one["not_tracked"], json!(["https://github.com/acme/other/pull/9"]));
+    assert!(call(&s, "list_comments", json!({"group": "Nope"})).1, "an unknown group is an error");
+}
+
+#[test]
+fn clearing_merged_ones_removes_the_group_they_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), None);
+    call(&s, "add_prs", json!({"links": ["https://github.com/acme/web/pull/1", "https://github.com/acme/web/pull/2"], "group": "Done"}));
+    call(&s, "add_prs", json!({"links": ["https://github.com/acme/web/pull/3", "https://github.com/acme/web/pull/4"], "group": "Half"}));
+    let file = dir.path().join("prs.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for p in saved["prs"].as_array_mut().unwrap() {
+        let status = if p["key"].as_str().unwrap().ends_with("/4") { "running" } else { "merged" };
+        p["snapshot"] = json!({"title": "T", "status": status, "summary": "", "author": "Me", "sourceBranch": "a", "targetBranch": "main",
+            "checks": [], "builds": {"passed": 0, "failed": 0, "running": 0}, "approvedBy": [], "changesRequestedBy": [], "fetchedAt": 1.0});
+    }
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let (out, error) = call(&s, "clear_merged", json!({}));
+    assert!(!error, "{out}");
+    assert_eq!(out["removed"].as_array().unwrap().len(), 3);
+    assert_eq!(out["removed_groups"], json!(["Done"]), "Half still has an open one");
+    let (left, _) = call(&s, "list_prs", json!({}));
+    assert_eq!(left["groups"].as_array().unwrap().iter().map(|g| g["group"].clone()).collect::<Vec<_>>(), [json!("Half")]);
+}
+
+/// Every agent gets the grouping rules when it connects, and again in the field it fills in, not only agents set up
+/// with pr2bar's longer instructions.
+#[test]
+fn agents_are_told_how_to_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), None);
+    let init = send(&s, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}));
+    let told = init["result"]["instructions"].as_str().unwrap();
+    assert_eq!(told, INSTRUCTIONS);
+    for rule in [
+        "A single pull request with no related ones goes in no group: leave group empty.",
+        "call add_prs with both links and the group name",
+        "call list_prs and reuse a group that already covers the work",
+        "Never a repo or branch name alone.",
+        "Don't use clear_merged, remove_group or rename_group unless the user asks.",
+    ] {
+        assert!(told.contains(rule), "missing: {rule}");
+    }
+    let listed = send(&s, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let add = listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "add_prs").unwrap();
+    assert_eq!(add["inputSchema"]["properties"]["group"]["description"], GROUP_FIELD);
+    assert!(GROUP_FIELD.contains("Leave empty for a single pull request with no related ones."));
+    assert!(add["description"].as_str().unwrap().contains("Give a group only for related pull requests of one piece of work."));
 }

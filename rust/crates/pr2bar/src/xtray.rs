@@ -114,6 +114,34 @@ pub fn update(rgba: Option<(&[u8], u32)>, tooltip: &str, summary: &str) {
     });
 }
 
+/// The middle of the icon on the screen, in pixels, while the panel shows it.
+pub fn center() -> Option<(f64, f64)> {
+    TRAY.with(|t| {
+        let tray = t.borrow();
+        let tray = tray.as_ref()?;
+        let mut screen = std::ptr::null_mut();
+        let mut area = gtk::gdk::ffi::GdkRectangle { x: 0, y: 0, width: 0, height: 0 };
+        let mut orientation = 0;
+        // SAFETY: the icon is alive for as long as TRAY holds it; GTK fills in the three places given.
+        let placed = unsafe { gtk::ffi::gtk_status_icon_get_geometry(raw(&tray.icon), &mut screen, &mut area, &mut orientation) };
+        if placed == 0 || area.width <= 0 {
+            return None;
+        }
+        // GDK counts in its own units, which are pixels divided by its scale.
+        let scale = gtk::gdk::Screen::default().and_then(|s| s.root_window()).map_or(1, |w| w.scale_factor()) as f64;
+        Some(((area.x as f64 + area.width as f64 / 2.0) * scale, (area.y as f64 + area.height as f64 / 2.0) * scale))
+    })
+}
+
+/// Hides it while a StatusNotifier icon stands in for it, and shows it again.
+pub fn set_visible(visible: bool) {
+    TRAY.with(|t| {
+        let Some(tray) = &*t.borrow() else { return };
+        // SAFETY: the icon is alive for as long as TRAY holds it.
+        unsafe { gtk::ffi::gtk_status_icon_set_visible(raw(&tray.icon), visible.into_glib()) };
+    });
+}
+
 fn set_tooltip_on(icon: &glib::Object, text: &str) {
     let Ok(text) = CString::new(text) else { return };
     // SAFETY: GTK copies the text.

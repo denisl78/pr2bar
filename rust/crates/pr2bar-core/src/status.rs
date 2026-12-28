@@ -2,7 +2,7 @@
 
 use crate::discovery::service_date;
 use crate::json::{arr, count, int, names, plural};
-use crate::models::{Builds, Check, CheckState, Snapshot, Status, now};
+use crate::models::{BuildRun, Builds, Check, CheckState, Snapshot, Status, now};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -93,7 +93,7 @@ pub fn cloud(pr: &Value, mergeability: Option<&Value>, builds: Builds) -> Snapsh
             no_permission,
         ),
     };
-    Snapshot { extra: Default::default(),
+    Snapshot { extra: Default::default(), build_runs: vec![],
         title: text(&pr["title"], "Untitled"),
         author: text(&pr["author"]["display_name"], ""),
         source_branch: text(&pr["source"]["branch"]["name"], "?"),
@@ -224,7 +224,7 @@ pub fn server(pr: &Value, merge: Option<&Value>, builds: Builds) -> Snapshot {
             open(&checks, pr["draft"].as_bool().unwrap_or(false), conflict, false, known, false)
         }
     };
-    Snapshot { extra: Default::default(),
+    Snapshot { extra: Default::default(), build_runs: vec![],
         title: text(&pr["title"], "Untitled"),
         author: text(&pr["author"]["user"]["displayName"], ""),
         source_branch: text(&pr["fromRef"]["displayId"], "?"),
@@ -250,6 +250,7 @@ struct Run {
     name: String,
     state: CheckState,
     required: bool,
+    url: Option<String>,
 }
 
 /// `nodes` are the check runs and commit statuses of the newest commit.
@@ -367,7 +368,8 @@ pub fn github(repo: &Value, nodes: &[Value], checks_hidden: bool) -> Snapshot {
     };
     let tally = |state: CheckState| runs.iter().filter(|r| r.state == state).count() as u32;
     let builds = Builds { passed: tally(CheckState::Pass), failed: tally(CheckState::Fail), running: tally(CheckState::Pending) };
-    Snapshot { extra: Default::default(),
+    let build_runs = if status.is_final() { vec![] } else { runs.iter().map(|r| BuildRun::new(&r.name, r.state, r.url.as_deref())).collect() };
+    Snapshot { extra: Default::default(), build_runs,
         title: text(&pr["title"], "Untitled"),
         author: person(&pr["author"]),
         source_branch: text(&pr["headRefName"], "?"),
@@ -430,7 +432,8 @@ fn latest(nodes: &[Value]) -> Vec<Run> {
         if !newest.contains_key(&key) {
             order.push(key.clone());
         }
-        newest.insert(key, (at, Run { name, state, required: n["isRequired"].as_bool().unwrap_or(false) }));
+        let url = s(if is_run { &n["detailsUrl"] } else { &n["targetUrl"] }).map(str::to_string);
+        newest.insert(key, (at, Run { name, state, required: n["isRequired"].as_bool().unwrap_or(false), url }));
     }
     order.into_iter().filter_map(|k| newest.remove(&k).map(|(_, r)| r)).collect()
 }
@@ -524,6 +527,11 @@ pub fn gitlab(mr: &Value, approvals: Option<&Value>, reviewers: Option<&Value>) 
         CheckState::Pending => builds.running = 1,
         _ => {}
     }
+    let pipeline = &mr["head_pipeline"];
+    let pipeline_run = (!pipeline.is_null()).then(|| {
+        let name = int(&pipeline["id"]).map_or_else(|| "Pipeline".to_string(), |id| format!("Pipeline #{id}"));
+        BuildRun::new(&name, state, s(&pipeline["web_url"]))
+    });
     if verdict == "ci_still_running" && state != CheckState::Pending {
         (state, detail) = (CheckState::Pending, "Pipeline is running");
     } else if verdict == "ci_must_pass" && matches!(state, CheckState::Pass | CheckState::Skipped | CheckState::Unknown) {
@@ -573,7 +581,7 @@ pub fn gitlab(mr: &Value, approvals: Option<&Value>, reviewers: Option<&Value>) 
         "locked" => (Status::Running, "Being merged".into()),
         _ => open(&checks, draft, conflict, false, !git_unknown, no_permission),
     };
-    Snapshot { extra: Default::default(),
+    Snapshot { extra: Default::default(), build_runs: pipeline_run.into_iter().filter(|_| !status.is_final()).collect(),
         title: text(&mr["title"], "Untitled"),
         author: text(&mr["author"]["name"], ""),
         source_branch: text(&mr["source_branch"], "?"),

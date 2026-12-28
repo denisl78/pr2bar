@@ -61,8 +61,12 @@ struct Prefs {
     review_count: bool,
     /// Find only ones from the last so many days. 0 for all.
     find_days: u32,
-    /// Take merged ones out of the list.
+    /// Take merged ones out of the list. Before keep_merged, the only choice: true for "after an hour", false for "never".
     clean_merged: bool,
+    /// How long merged and closed ones stay in the list.
+    keep_merged: Option<KeepMerged>,
+    /// The workspace headings under No group that are folded, as "host owner".
+    collapsed_owners: Vec<String>,
     scope_note_off: bool,
     /// How pull requests are ordered in a group: "status", or "recent" for the most recently changed first.
     order: String,
@@ -83,11 +87,31 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into(), claude_app: ClaudeApp::Terminal.id().into(), claude_folders: BTreeMap::new() }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, keep_merged: None, collapsed_owners: vec![], scope_note_off: false, order: "recent".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into(), claude_app: ClaudeApp::Terminal.id().into(), claude_folders: BTreeMap::new() }
     }
 }
 
+/// How long merged pull requests stay in the list: so many hours (0 for always), or "group": until each of their
+/// group is merged or declined.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum KeepMerged {
+    Hours(u32),
+    Rule(GroupRule),
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum GroupRule {
+    #[serde(rename = "group")]
+    Group,
+}
+
 impl Prefs {
+    /// For 1 hour by default. Before this choice, turning off "Remove merged ones" kept them.
+    fn keep_merged(&self) -> KeepMerged {
+        self.keep_merged.unwrap_or(KeepMerged::Hours(if self.clean_merged { 1 } else { 0 }))
+    }
+
     fn path(store: &Store) -> std::path::PathBuf {
         store.directory.join("preferences.json")
     }
@@ -285,12 +309,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             ui.icon = icon.rgba().to_vec();
             ui.icon_size = icon.width();
         }
-        if !crate::xtray::wanted() && crate::sni::create(app, icon.rgba(), icon.width()) {
+        if !crate::xtray::wanted() && crate::sni::create(app, icon.rgba(), icon.width(), false) {
             return Ok(());
         }
     }
     #[cfg(target_os = "linux")]
     if crate::xtray::wanted() {
+        // No host yet. At login one may still come, such as GNOME loading its AppIndicator extension after pr2bar
+        // started: a StatusNotifier icon waits for it, and the X11 one steps aside once it shows.
+        let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+        crate::sni::create(app, icon.rgba(), icon.width(), true);
         let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
         let (left, check, settings, quit) = (app.clone(), app.clone(), app.clone(), app.clone());
         crate::xtray::create(
@@ -329,7 +357,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } = event {
+                clicked_at(position.x, position.y);
                 toggle(tray.app_handle());
             }
         })
@@ -380,9 +409,32 @@ fn hide(app: &AppHandle) {
     }
 }
 
-/// In the corner next to the panel: top right, or bottom right when the panel is at the bottom.
+/// Where the tray icon was last clicked, in pixels, for trays that tell.
+static CLICKED_AT: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+
+pub(crate) fn clicked_at(x: f64, y: f64) {
+    *CLICKED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+}
+
+/// The monitor with the tray icon on it, else the one it was clicked on, else the primary one.
+fn icon_monitor(w: &WebviewWindow) -> Option<tauri::Monitor> {
+    #[cfg(target_os = "linux")]
+    let icon = crate::xtray::center();
+    #[cfg(not(target_os = "linux"))]
+    let icon = None;
+    let point = icon.or(*CLICKED_AT.lock().unwrap_or_else(|e| e.into_inner()));
+    let holding = |(x, y): (f64, f64)| {
+        w.available_monitors().ok()?.into_iter().find(|m| {
+            let (p, s) = (m.position(), m.size());
+            x >= p.x as f64 && x < p.x as f64 + s.width as f64 && y >= p.y as f64 && y < p.y as f64 + s.height as f64
+        })
+    };
+    point.and_then(holding).or_else(|| w.primary_monitor().ok().flatten()).or_else(|| w.current_monitor().ok().flatten())
+}
+
+/// In the corner next to the panel, on the monitor with the tray icon: top right, or bottom right when the panel is at the bottom.
 fn place(w: &WebviewWindow, height: f64) {
-    let Some(monitor) = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten()) else { return };
+    let Some(monitor) = icon_monitor(w) else { return };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
     let (width, height, margin) = ((WIDTH * scale) as i32, (height * scale) as i32, (6.0 * scale) as i32);
@@ -527,11 +579,17 @@ pub(crate) fn refresh(app: &AppHandle, only_new: bool) {
     push(app);
     let app = app.clone();
     std::thread::spawn(move || {
-        // The ones that an earlier check found merged, so that each shows as merged for a while.
-        if !only_new && prefs(&shared).clean_merged && !state(&app).done().is_empty() {
+        // The ones merged or closed long enough ago, or whose group is through: each shows as such for a while first.
+        let (keep, at) = (prefs(&shared).keep_merged(), now());
+        let leaving = move |s: &AppState| match keep {
+            KeepMerged::Hours(0) => vec![],
+            KeepMerged::Hours(hours) => s.finished_before(at - f64::from(hours) * 3600.0),
+            KeepMerged::Rule(GroupRule::Group) => s.done(),
+        };
+        if !only_new && !leaving(&state(&app)).is_empty() {
             let _ = shared.store.edit(|s| {
-                let done = s.done();
-                s.remove(&done);
+                let done = leaving(s);
+                s.remove_finished(&done);
                 Ok::<_, std::io::Error>(())
             });
         }
@@ -720,7 +778,7 @@ fn push(app: &AppHandle) {
     let outdated = ui(&shared).outdated_agents.as_ref().map(|(count, names)| json!({"count": count, "names": names}));
     let installed = ui(&shared).installed_version.clone();
     // Once the new version is installed, only restarting is left: the note about it replaces the one about the release.
-    let update = ui(&shared).release.as_ref().filter(|_| installed.is_none()).map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null}));
+    let update = ui(&shared).release.as_ref().filter(|_| installed.is_none()).map(|r| json!({"version": r.version(), "installable": false, "installing": false, "problem": null, "command": r.update_command()}));
     let (issues, issue_problems) = {
         let d = discovery(&shared);
         (d.saved.issues.clone(), d.issue_problems.clone())
@@ -741,7 +799,7 @@ fn push(app: &AppHandle) {
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
         "version": app.package_info().version.to_string(), "guide": false,
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
-        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged,
+        "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "keepMerged": p.keep_merged(), "collapsedOwners": p.collapsed_owners,
                  "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects, "jiraHidden": p.jira_hidden},
         "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira, "claude": claude,
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
@@ -842,10 +900,21 @@ fn message(app: AppHandle, body: Value) {
                 mark_read(&app, &pr.key);
             }
         }
+        "openBuild" => {
+            // By its place in what was last read, so the page can't ask for any other address.
+            let n = body.get("n").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+            let url = pr_url(&text("key")).and_then(|p| p.snapshot?.build_runs.get(n)?.url.clone());
+            if let Some(url) = url {
+                hide(&app);
+                open_link(&app, &url);
+            }
+        }
         "openComments" => {
             if let Some(pr) = pr_url(&text("key")) {
                 hide(&app);
-                open_link(&app, pr.unread().first().map_or(&pr.url, |c| &c.url));
+                // The first new one, else the first still unresolved.
+                let first = pr.unread().first().or(pr.unresolved().first().copied()).map(|c| c.url.clone());
+                open_link(&app, first.as_ref().unwrap_or(&pr.url));
                 mark_read(&app, &pr.key);
             }
         }
@@ -875,13 +944,15 @@ fn message(app: AppHandle, body: Value) {
                     .filter(|p| p.status() == Some(Status::Merged) && (id.is_empty() || p.group_id.as_deref() == Some(&id)))
                     .map(|p| p.key.clone())
                     .collect();
-                s.remove(&merged)
+                // A group this leaves empty goes too; Undo brings it back.
+                s.remove_finished(&merged)
             });
             removed(&app, gone);
         }
         "undo" if ui(&shared(&app)).undo_found.is_some() => {
             let shared = shared(&app);
-            match ui(&shared).undo_found.take() {
+            let undo = ui(&shared).undo_found.take();
+            match undo {
                 Some(UndoFound::Ignored(keys)) => discovery(&shared).offer_again(&keys),
                 Some(UndoFound::Hidden(keys)) => discovery(&shared).unhide(&keys),
                 None => {}
@@ -912,6 +983,19 @@ fn message(app: AppHandle, body: Value) {
             if taken == Some(true) {
                 toast(&app, &format!("There is already a group called {name}"), false);
             }
+        }
+        "toggleOwner" => {
+            let (owner, collapsed) = (text("owner"), body.get("collapsed").and_then(Value::as_bool).unwrap_or(false));
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.collapsed_owners.retain(|o| *o != owner);
+                if collapsed && !owner.is_empty() {
+                    p.collapsed_owners.push(owner);
+                }
+                p.save(&shared.store);
+            }
+            push(&app);
         }
         "toggleGroup" => {
             let collapsed = body.get("collapsed").and_then(Value::as_bool).unwrap_or(false);
@@ -992,13 +1076,12 @@ fn message(app: AppHandle, body: Value) {
                     "issues" => p.issues = on,
                     "issueNotify" => p.issue_notify = on,
                     "commentNotify" => p.comment_notify = on,
-                    "cleanMerged" => p.clean_merged = on,
                     _ => return,
                 }
                 p.save(&shared.store);
             }
             list_changed(&app);
-            if !["reviewNotify", "reviewCount", "commentNotify", "cleanMerged"].contains(&name.as_str()) {
+            if !["reviewNotify", "reviewCount", "commentNotify"].contains(&name.as_str()) {
                 find(&app);
             }
         }
@@ -1049,6 +1132,13 @@ fn message(app: AppHandle, body: Value) {
                 // The package for this system, or the release page to choose one.
                 let url = release.package_for_this_system().map(str::to_string).unwrap_or_else(|| release.page());
                 open_link(&app, &url);
+            }
+        }
+        "copyUpdateCommand" => {
+            // Taken out first: `copy` shows a toast, which needs the same lock.
+            let command = ui(&shared(&app)).release.as_ref().and_then(|r| r.update_command());
+            if let Some(command) = command {
+                copy(&app, &command, "Copied. Paste it in a terminal.");
             }
         }
         "saveJira" => save_jira(&app, text("site"), text("email"), text("token")),
@@ -1109,6 +1199,20 @@ fn message(app: AppHandle, body: Value) {
             }
             push(&app);
         }
+        "setKeepMerged" => {
+            let keep = match body.get("keep") {
+                Some(Value::String(rule)) if rule == "group" => KeepMerged::Rule(GroupRule::Group),
+                Some(hours) => KeepMerged::Hours(hours.as_u64().unwrap_or(1).min(24 * 365) as u32),
+                None => return,
+            };
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.keep_merged = Some(keep);
+                p.save(&shared.store);
+            }
+            list_changed(&app);
+        }
         "setOrder" => {
             let order = text("order");
             if order != "status" && order != "recent" {
@@ -1134,6 +1238,7 @@ fn message(app: AppHandle, body: Value) {
             let head = body.get("head").and_then(Value::as_str).map(str::to_string);
             merge(&app, text("key"), head, text("target"));
         }
+        "decline" => decline(&app, text("key")),
         "updateBranch" => {
             let head = body.get("head").and_then(Value::as_str).map(str::to_string);
             update_branch(&app, text("key"), head, text("target"));
@@ -1219,6 +1324,20 @@ fn merge(app: &AppHandle, key: String, head: Option<String>, target: String) {
         }
         list_changed(&app);
         run_js(&app, &format!("app.mergeResult({}, {}, {needs_scope})", js(&key), js(problem)));
+    });
+}
+
+/// Declines a pull request after the user confirmed it, then tells the page how it went.
+fn decline(app: &AppHandle, key: String) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shared = shared(&app);
+        let problem = shared.refresher.decline(&shared.store, &key).unwrap_or_else(|_| Some("Couldn't save the list".into()));
+        if problem.is_none() {
+            toast(&app, "Closed", false);
+        }
+        list_changed(&app);
+        run_js(&app, &format!("app.mergeResult({}, {}, false)", js(&key), js(problem)));
     });
 }
 
@@ -1392,6 +1511,14 @@ fn look_for_outdated_servers(app: &AppHandle) {
     ui(&shared).next_outdated_check = now() + 60.0;
     #[cfg(target_os = "linux")]
     notice_installed_update(app);
+    // Those that can never move to this version would keep rewriting the list in their old way: they are ended.
+    let ended = pr2bar_core::outdated::end_stranded();
+    if !ended.is_empty() {
+        let n: usize = ended.values().sum();
+        let which = pr2bar_core::outdated::describe(&ended);
+        let them = if n == 1 { "an old pr2bar MCP server" } else { "old pr2bar MCP servers" };
+        toast(app, &format!("Stopped {them} of {which}. Reconnect pr2bar there to use this version (in Claude Code: /mcp)."), false);
+    }
     let current = std::env::current_exe().map(|p| p.display().to_string().trim_end_matches(" (deleted)").to_string()).unwrap_or_default();
     let found = pr2bar_core::outdated::servers(&current);
     let count: usize = found.values().sum();
@@ -1575,4 +1702,20 @@ fn save_jira(app: &AppHandle, site: String, email: String, token: String) {
             find(&app);
         }
     });
+}
+
+#[cfg(test)]
+mod keep_merged_tests {
+    use super::*;
+
+    #[test]
+    fn saved_as_hours_or_group() {
+        let read = |json: &str| serde_json::from_str::<Prefs>(json).unwrap().keep_merged();
+        assert!(read("{}") == KeepMerged::Hours(1), "an hour by default");
+        assert!(read(r#"{"cleanMerged": false}"#) == KeepMerged::Hours(0), "kept, as before");
+        assert!(read(r#"{"keepMerged": 24}"#) == KeepMerged::Hours(24));
+        assert!(read(r#"{"keepMerged": "group"}"#) == KeepMerged::Rule(GroupRule::Group));
+        let saved = serde_json::to_value(Prefs { keep_merged: Some(KeepMerged::Rule(GroupRule::Group)), ..Prefs::default() }).unwrap();
+        assert_eq!(saved["keepMerged"], "group");
+    }
 }

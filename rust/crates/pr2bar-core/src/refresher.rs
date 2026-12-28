@@ -176,6 +176,7 @@ impl Refresher {
                         pr.baseline = changes::next_baseline(pr.baseline, snapshot.status);
                         pr.snapshot = Some(snapshot);
                         pr.error = None;
+                        pr.missing_since = None;
                     }
                     // Left for the next check, soon. One that was never checked says why it has no status yet.
                     Err(ServiceError::DetailsLimited(wait)) => {
@@ -184,7 +185,12 @@ impl Refresher {
                         // One checked before keeps its last status, and no older error.
                         pr.error = pr.snapshot.is_none().then(|| ServiceError::DetailsLimited(wait).message(pr.service()));
                     }
-                    Err(e) => pr.error = Some(e.message(pr.service())),
+                    Err(e) => {
+                        if e == ServiceError::NotFound {
+                            pr.missing_since.get_or_insert(now());
+                        }
+                        pr.error = Some(e.message(pr.service()));
+                    }
                 }
             }
             // "Ready to merge" comes only when it's its turn: when the one it waits for is merged.
@@ -276,6 +282,30 @@ impl Refresher {
                 Ok(MergeOutcome::Stopped(error.message(link.service)))
             }
         }
+    }
+
+    /// Declines one pull request, or closes it on GitHub and GitLab, if it is still open. Checks it again first.
+    /// None means it is declined. Otherwise, why not.
+    pub fn decline(&self, store: &Store, key: &str) -> io::Result<Option<String>> {
+        let state = store.read()?;
+        let link = state.prs.iter().find(|p| p.key == key).and_then(|p| PrLink::find(&p.url).into_iter().next());
+        let Some(link) = link else { return Ok(Some("It is no longer in the list".into())) };
+        let now = match self.client.snapshot(&link) {
+            Ok(s) => s,
+            Err(e) => return Ok(Some(e.message(link.service))),
+        };
+        record(store, &now, key)?;
+        if now.status.is_final() {
+            return Ok(Some(format!("It was already {}", now.status.as_str())));
+        }
+        let problem = self.client.decline(&link).err().map(|e| e.message(link.service));
+        if let Ok(after) = self.client.snapshot(&link) {
+            record(store, &after, key)?;
+            if after.status == Status::Declined {
+                return Ok(None);
+            }
+        }
+        Ok(problem)
     }
 
     /// Brings one pull request up to date with its target branch, if it still is what the user confirmed.

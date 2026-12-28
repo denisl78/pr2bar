@@ -43,6 +43,8 @@ pub enum ServiceError {
     MergeUnclear,
     UpdateRefused(String),
     UpdateUnclear,
+    DeclineRefused(String),
+    DeclineUnclear,
 }
 
 impl ServiceError {
@@ -74,6 +76,8 @@ impl ServiceError {
             Self::UpdateRefused(reason) => format!("{name} didn't update it: {reason}"),
             Self::UpdateUnclear => format!("{name} didn't confirm the update. Check the pull request before trying again"),
             Self::MergeUnclear => format!("{name} didn't confirm the merge. Check the pull request before trying again"),
+            Self::DeclineRefused(reason) => format!("{name} didn't {} it: {reason}", service.decline_word().to_lowercase()),
+            Self::DeclineUnclear => format!("{name} didn't confirm it. Check the pull request before trying again"),
         }
     }
 }
@@ -101,7 +105,7 @@ pub struct Client {
     /// Per server: whose token it is, or None when the token may not say.
     me: Mutex<HashMap<String, (Credential, Option<String>)>>,
     /// Per pull request: what it looked like when its comments were read, so that they are read again only after a change.
-    comments: Mutex<HashMap<String, (String, Vec<Comment>)>>,
+    comments: Mutex<HashMap<String, (String, std::time::Instant, Vec<Comment>)>>,
 }
 
 /// What may stay unencoded in one part of an address.
@@ -148,6 +152,15 @@ impl Client {
             Service::Github => self.github_merge(link, head),
             Service::Gitlab => self.gitlab_merge(link, head),
             Service::Bitbucket => self.bitbucket_merge(link),
+        }
+    }
+
+    /// Declines the pull request, or closes it on GitHub and GitLab, without merging. Sent once and never retried.
+    pub fn decline(&self, link: &PrLink) -> Result<()> {
+        match link.service {
+            Service::Github => self.github_decline(link),
+            Service::Gitlab => self.gitlab_decline(link),
+            Service::Bitbucket => self.bitbucket_decline(link),
         }
     }
 
@@ -221,16 +234,20 @@ impl Client {
     }
 
     /// Reads the comments when there are any and `stamp` changed. A failure never spoils the status: it gives None.
+    /// While some are unresolved they are read again every few minutes too, as resolving one may leave `stamp` as it was.
     pub(crate) fn comments(&self, url: &str, count: i64, stamp: &Value, read: impl FnOnce() -> Option<Vec<Comment>>) -> Option<Vec<Comment>> {
         if count == 0 {
             return Some(vec![]);
         }
         let stamp = format!("{count} {stamp}");
-        if let Some((_, known)) = self.comments.lock().unwrap().get(url).filter(|(s, _)| *s == stamp) {
+        let fresh = |(s, at, known): &(String, std::time::Instant, Vec<Comment>)| {
+            *s == stamp && (at.elapsed() < Duration::from_secs(600) || !known.iter().any(|c| c.open == Some(true)))
+        };
+        if let Some((_, _, known)) = self.comments.lock().unwrap().get(url).filter(|k| fresh(k)) {
             return Some(known.clone());
         }
         let new = crate::comments::newest(read()?);
-        self.comments.lock().unwrap().insert(url.into(), (stamp, new.clone()));
+        self.comments.lock().unwrap().insert(url.into(), (stamp, std::time::Instant::now(), new.clone()));
         Some(new)
     }
 

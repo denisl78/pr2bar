@@ -94,6 +94,26 @@ pub struct Check {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// One build: a Bitbucket build status, a GitHub check run or status, or a GitLab pipeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuildRun {
+    pub name: String,
+    pub state: CheckState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl BuildRun {
+    /// Only web links: anything else the service sends is dropped.
+    pub fn new(name: &str, state: CheckState, url: Option<&str>) -> BuildRun {
+        let url = url.map(str::trim).filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && !u.contains(char::is_whitespace)).map(str::to_string);
+        BuildRun { name: if name.trim().is_empty() { "Build".into() } else { name.trim().into() }, state, url, extra: Default::default() }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Builds {
     #[serde(default)]
@@ -141,6 +161,9 @@ pub struct Snapshot {
     /// The newest comments by other people, oldest first. None when they couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments: Option<Vec<Comment>>,
+    /// Each build or check run of the newest commit, with a link to it where the service gives one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build_runs: Vec<BuildRun>,
     /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -178,11 +201,28 @@ pub struct TrackedPr {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments_seen: Option<Timestamp>,
     /// Fields from a newer pr2bar, kept as they are, so that an older one never erases them.
+    /// Since when the service has said it isn't there: deleted, or out of the token's reach. None once it is seen again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_since: Option<Timestamp>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// How long one has to be missing before it counts as gone, like a closed one. A token that lost access for a
+/// moment gets this long to get it back.
+pub const GONE_AFTER: f64 = 24.0 * 3600.0;
+
 impl TrackedPr {
+    /// When it counted as gone, if it does: a day after the service first said it isn't there.
+    pub fn gone_at(&self) -> Option<Timestamp> {
+        self.missing_since.map(|t| t + GONE_AFTER).filter(|at| *at <= now())
+    }
+
+    /// Merged, declined, or gone.
+    pub fn is_finished(&self) -> bool {
+        self.status().is_some_and(Status::is_final) || self.gone_at().is_some()
+    }
+
     /// "payments-api #12"
     pub fn label(&self) -> String {
         format!("{} #{}", self.repo.rsplit('/').next().unwrap_or(&self.repo), self.number)
@@ -292,7 +332,7 @@ impl AppState {
                     _ => result.unchanged.push(key),
                 }
             } else {
-                self.prs.push(TrackedPr { extra: Default::default(),
+                self.prs.push(TrackedPr { extra: Default::default(), missing_since: None,
                     key: key.clone(),
                     url: link.url(),
                     repo: link.repo(),
@@ -326,11 +366,44 @@ impl AppState {
         Removed { groups: vec![], prs: gone }
     }
 
-    /// The merged ones that can go. In a group they stay until all of it is merged: until then they show how far it is.
+    /// Takes these finished ones out of the list, and the groups that they leave empty. Groups that were
+    /// empty already stay: someone may be about to fill them.
+    pub fn remove_finished(&mut self, keys: &[String]) -> Removed {
+        let emptied: Vec<String> = self
+            .groups
+            .iter()
+            .filter(|g| {
+                let mut members = self.prs.iter().filter(|p| p.group_id.as_ref() == Some(&g.id)).peekable();
+                members.peek().is_some() && members.all(|p| keys.contains(&p.key))
+            })
+            .map(|g| g.id.clone())
+            .collect();
+        let mut removed = self.remove(keys);
+        let (gone, kept) = std::mem::take(&mut self.groups).into_iter().partition(|g| emptied.contains(&g.id));
+        self.groups = kept;
+        removed.groups = gone;
+        removed
+    }
+
+    /// The merged and declined ones that can go. In a group they stay until each of it is merged or declined: until
+    /// then they show how far it is.
     pub fn done(&self) -> Vec<String> {
-        let merged = |p: &TrackedPr| p.status() == Some(Status::Merged);
-        let whole = |id: &String| self.prs.iter().filter(|p| p.group_id.as_ref() == Some(id)).all(merged);
-        self.prs.iter().filter(|p| merged(p) && p.group_id.as_ref().is_none_or(whole)).map(|p| p.key.clone()).collect()
+        let finished = |p: &TrackedPr| p.is_finished();
+        let whole = |id: &String| self.prs.iter().filter(|p| p.group_id.as_ref() == Some(id)).all(finished);
+        self.prs.iter().filter(|p| finished(p) && p.group_id.as_ref().is_none_or(whole)).map(|p| p.key.clone()).collect()
+    }
+
+    /// Merged, declined and gone ones that ended before `cutoff`, in a group or not.
+    pub fn finished_before(&self, cutoff: Timestamp) -> Vec<String> {
+        self.prs
+            .iter()
+            .filter(|p| {
+                // When it changed last, which for a merged or closed one is about when it ended; else when it was seen so.
+                let ended = p.snapshot.as_ref().filter(|_| p.status().is_some_and(Status::is_final)).map(|s| s.updated_at.unwrap_or(s.fetched_at));
+                ended.or(p.gone_at()).is_some_and(|at| at <= cutoff)
+            })
+            .map(|p| p.key.clone())
+            .collect()
     }
 
     /// Removes a group. Its pull requests are removed too, or kept without a group.
@@ -379,7 +452,7 @@ impl AppState {
     }
 
     pub fn is_ready(&self, pr: &TrackedPr) -> bool {
-        pr.status() == Some(Status::Ready) && self.blocker(pr).is_none()
+        pr.status() == Some(Status::Ready) && pr.missing_since.is_none() && self.blocker(pr).is_none()
     }
 
     /// Returns false, and changes nothing, if the two would end up waiting for each other.
