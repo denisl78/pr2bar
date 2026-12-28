@@ -8,6 +8,7 @@ use crate::credentials::Credentials;
 use crate::{badge, notify};
 use pr2bar_core::agent_setup::{self, AgentSetup};
 use pr2bar_core::changes::ChangeEvent;
+use pr2bar_core::claude::{self, ClaudeApp};
 use pr2bar_core::client::{Client, Credential, ServiceError};
 use pr2bar_core::discovery::{Discovery, Findings, Search};
 use pr2bar_core::models::{Removed, now};
@@ -74,11 +75,15 @@ struct Prefs {
     jira_projects: String,
     /// Jira statuses to leave out, for finished ones that a workflow doesn't count as done.
     jira_hidden: String,
+    /// Where an issue starts a new Claude session: a `ClaudeApp` id.
+    claude_app: String,
+    /// The folder to start in, for each Jira project or repository: {"acme.atlassian.net/PROJ": "/home/me/src/shop"}.
+    claude_folders: BTreeMap<String, String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, scope_note_off: false, order: "status".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into(), claude_app: ClaudeApp::Terminal.id().into(), claude_folders: BTreeMap::new() }
     }
 }
 
@@ -725,6 +730,12 @@ fn push(app: &AppHandle) {
         let d = discovery(&shared);
         (if p.find_mine { d.new_ones() } else { vec![] }, d.reviews(), d.saved.repos.clone(), d.problems.clone())
     };
+    let claude_apps = installed_claude_apps();
+    let claude = json!({
+        "app": ClaudeApp::choose(&p.claude_app, &claude_apps).map(|a| json!({"id": a.id(), "name": a.name()})),
+        "apps": claude_apps.iter().map(|a| json!({"id": a.id(), "name": a.name()})).collect::<Vec<_>>(),
+        "folders": p.claude_folders,
+    });
     let model = json!({
         "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": refreshing,
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
@@ -732,7 +743,7 @@ fn push(app: &AppHandle) {
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
         "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "clean": p.clean_merged,
                  "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects, "jiraHidden": p.jira_hidden},
-        "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira,
+        "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira, "claude": claude,
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
     });
     run_js(app, &format!("app.update({model})"));
@@ -1077,6 +1088,26 @@ fn message(app: AppHandle, body: Value) {
                 hide(&app);
                 open_link(&app, &url);
             }
+        }
+        "startClaude" => start_claude(&app, &text("key"), body.get("folder").and_then(Value::as_str)),
+        "setClaudeApp" => {
+            let Some(chosen) = ClaudeApp::ALL.into_iter().find(|a| a.id() == id) else { return };
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.claude_app = chosen.id().into();
+                p.save(&shared.store);
+            }
+            push(&app);
+        }
+        "forgetClaudeFolder" => {
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.claude_folders.remove(&id);
+                p.save(&shared.store);
+            }
+            push(&app);
         }
         "setOrder" => {
             let order = text("order");
@@ -1441,6 +1472,52 @@ fn restart_into_update(app: &AppHandle) {
 }
 
 // Issues
+
+/// The Claude apps whose links open here.
+#[cfg(target_os = "linux")]
+fn installed_claude_apps() -> Vec<ClaudeApp> {
+    ClaudeApp::ALL.into_iter().filter(|a| gio::AppInfo::default_for_uri_scheme(a.scheme()).is_some()).collect()
+}
+
+/// Not looked up here: the system says so itself if nothing opens the link.
+#[cfg(not(target_os = "linux"))]
+fn installed_claude_apps() -> Vec<ClaudeApp> {
+    ClaudeApp::ALL.to_vec()
+}
+
+/// Opens a new Claude session about an issue. Without a folder for its project, the page asks for one, which is remembered.
+fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>) {
+    let shared = shared(app);
+    let Some(issue) = discovery(&shared).saved.issues.iter().find(|i| i.key == key).cloned() else { return };
+    let p = prefs(&shared);
+    let Some(target) = ClaudeApp::choose(&p.claude_app, &installed_claude_apps()) else {
+        return toast(app, "Claude isn't installed here.", false);
+    };
+    let mut folder = None;
+    if target.needs_folder() {
+        let project = claude::folder_key(&issue);
+        let known = p.claude_folders.get(&project);
+        let Some(text) = typed.or(known.map(String::as_str)) else {
+            return run_js(app, &format!("app.askFolder({}, {}, \"\", null)", js(key), js(claude::project_label(&issue))));
+        };
+        match claude::folder(text, dirs::home_dir().as_deref()) {
+            Ok(path) => {
+                if known != Some(&path) {
+                    let mut p = shared.prefs.lock().unwrap();
+                    p.claude_folders.insert(project, path.clone());
+                    p.save(&shared.store);
+                }
+                folder = Some(path);
+            }
+            // Also for a remembered one that is gone.
+            Err(problem) => return run_js(app, &format!("app.askFolder({}, {}, {}, {})", js(key), js(claude::project_label(&issue)), js(text), js(problem))),
+        }
+    }
+    run_js(app, "app.folderDone()");
+    push(app);
+    hide(app);
+    open_link(app, &target.link(&claude::prompt(&issue), folder.as_deref()));
+}
 
 /// Issues assigned to the user from every connected source: Jira sites, and the GitHub and GitLab servers with a token.
 /// Returns the newly assigned ones.

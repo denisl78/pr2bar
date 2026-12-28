@@ -3,6 +3,7 @@
 
 mod bitbucket;
 pub mod changes;
+pub mod claude;
 pub mod client;
 pub mod comments;
 pub mod config_text;

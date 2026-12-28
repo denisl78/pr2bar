@@ -92,6 +92,9 @@ svg { display: block; flex: none; }
 .acts { display: none; align-items: center; }
 .row:hover .acts, .row:focus-within .acts { display: flex; }
 .merge { height: 22px; padding: 0 9px; margin-right: 3px; font-size: 12px; white-space: nowrap; }
+.folder { padding: 1px 10px 9px 34px; font-size: 12px; }
+.folder label span { display: block; margin-bottom: 4px; color: var(--second); }
+.folder .btn { height: 23px; font-size: 12px; }
 .confirm { display: flex; align-items: center; gap: 6px; padding: 1px 8px 8px 34px; }
 .confirm .q { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .confirm .btn { height: 23px; font-size: 12px; flex: none; }
@@ -275,6 +278,7 @@ let target = "";                       // group that pasted links go to
 const expanded = new Set();
 let asking = null;                     // the merge waiting for its second click
 const merging = new Set(), updating = new Set(), mergeProblem = {};
+let folderAsk = null;                  // the issue whose project needs a folder: { key, project, text, problem }
 let renaming = null, inSettings = false, naming = false;
 let query = "", adding = false;   // the filter, and whether the row to add pull requests is open
 let tab = "mine", choosing = false, authorOpen = true;   // the two lists on the main page
@@ -601,7 +605,20 @@ function issueRow(i) {
     h("button", { class: "main", title: `${i.title}\n${i.url}`, "aria-label": `${i.id} ${i.title}. Open`, onclick: () => send("openIssue", { key: i.key }) },
       h("div", { class: "title", dir: "auto" }, i.title),
       h("div", { class: "sub" }, h("span", { class: "num" }, i.id), h("span", { class: "repo" }, where),
-        h("span", { class: "why" }, i.status || ""), i.updated && h("span", { class: "when", title: whenLong(i.updated) }, when(i.updated))))));
+        h("span", { class: "why" }, i.status || ""), i.updated && h("span", { class: "when", title: whenLong(i.updated) }, when(i.updated)))),
+    model.claude?.app && h("div", { class: "acts" }, h("button", { class: "btn merge", title: `New session in ${model.claude.app.name}`, "aria-label": `Start ${i.id} in Claude`,
+      onclick: () => send("startClaude", { key: i.key }) }, "Start in Claude"))),
+    folderAsk?.key === i.key && folderForm());
+}
+// Asked once for each project: a Jira issue doesn't say where its code is.
+function folderForm() {
+  const a = folderAsk, close = () => { folderAsk = null; render(); }, start = () => send("startClaude", { key: a.key, folder: a.text });
+  return h("form", { class: "folder", "aria-label": "Folder to start in", onsubmit: e => { e.preventDefault(); start(); } },
+    h("label", {}, h("span", {}, `Folder with the code of ${a.project}. pr2bar remembers it.`),
+      h("input", { class: "in", id: "folder", value: a.text, placeholder: "~/src/shop", spellcheck: "false", autocomplete: "off", oninput: e => a.text = e.target.value,
+        onkeydown: e => { if (e.key === "Escape") { e.stopPropagation(); close(); } } })),
+    a.problem && h("div", { class: "err", role: "alert" }, a.problem),
+    h("div", { class: "btns" }, h("button", { class: "btn go", type: "submit" }, "Start"), h("button", { class: "btn", type: "button", onclick: close }, "Cancel")));
 }
 // Settings, with the Jira form open.
 function connectJira() { editing.jira = true; showSettings(); document.querySelector('[data-host="jira"] input')?.focus(); }
@@ -846,7 +863,18 @@ function issueSettings() {
     f.issues && flip("Notify me when an issue is assigned to me", "issueNotify", "issueNotify"),
     f.issues && model.jira && h("label", { class: "opt", style: "display:block" }, h("span", {}, "Only these Jira projects, such as PROJ, OPS"), projects),
     f.issues && model.jira && h("label", { class: "opt", style: "display:block", title: "For finished statuses that your Jira workflow doesn't count as done" },
-      h("span", {}, "Hide these Jira statuses"), hiddenField));
+      h("span", {}, "Hide these Jira statuses"), hiddenField),
+    f.issues && claudeSettings());
+}
+function claudeSettings() {
+  const c = model.claude, folders = Object.entries(c?.folders || {});
+  if (!c?.app) return h("p", { style: "margin:8px 0 0" }, "To start a Claude session from an issue, install Claude Code and send it a message once, or install the Claude desktop app.");
+  return [h("label", { class: "opt" }, h("span", {}, "Start in Claude opens"), h("select", { onchange: e => send("setClaudeApp", { id: e.target.value }) },
+      c.apps.map(a => h("option", { value: a.id, selected: a.id === c.app.id }, a.name)))),
+    folders.length > 0 && h("p", { style: "margin:8px 0 2px" }, "Folders it starts in. Remove one to be asked again."),
+    folders.map(([project, folder]) => h("div", { class: "opt", style: "min-height:24px" },
+      h("span", { title: `${project}\n${folder}`, style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, `${project.slice(project.indexOf("/") + 1)}: ${folder}`),
+      iconButton(I.close, `Remove the folder of ${project}`, () => send("forgetClaudeFolder", { id: project }))))].flat();
 }
 function findSettings() {
   const f = model.find || {}, flip = (label, name, key) => h("label", { class: "opt" }, h("span", {}, label), h("input", { type: "checkbox", checked: !!f[key], onchange: e => send("setFind", { name, on: e.target.checked }) }));
@@ -907,7 +935,7 @@ const app = {
     model = next; model.connections.forEach(c => c.draftEmail = drafts[c.host]);
     if (model.guide && !guideOffered) { guideOffered = true; showGuide(); return; }
     if (inSettings) { if (["INPUT", "SELECT"].includes(document.activeElement?.tagName) && document.activeElement.type !== "checkbox" && !(page === "guide" && model.prs.length > drafts.count)) footer(); else renderSettings(); }
-    else if (!renaming) render();
+    else if (!renaming && document.activeElement?.id !== "folder") render();
   },
   target(id) { target = id; render(); showAdder(true); },
   toast(text, undo) {
@@ -926,6 +954,12 @@ const app = {
     if (problem) mergeProblem[key] = { text: problem, scope };
     if (!renaming) render();
   },
+  askFolder(key, project, text, problem) {
+    folderAsk = { key, project, text, problem };
+    render();
+    $("folder")?.focus();
+  },
+  folderDone() { folderAsk = null; render(); },
   sessionProblem(key, text) {
     mergeProblem[key] = { text, resume: !!model.prs.find(p => p.key === key)?.session?.claudeSession };
     render();
