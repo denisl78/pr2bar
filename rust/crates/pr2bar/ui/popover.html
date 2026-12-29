@@ -290,7 +290,7 @@ let target = "";                       // group that pasted links go to
 const expanded = new Set();
 let asking = null;                     // the merge waiting for its second click
 const merging = new Set(), updating = new Set(), declining = new Set(), mergeProblem = {};
-let folderAsk = null;                  // the issue whose project needs a folder: { key, project, text, problem }
+let folderAsk = null;                  // the issue whose project needs a folder: { key, project, text, problem, choices, app }
 let renaming = null, inSettings = false, naming = false;
 let query = "", adding = false;   // the filter, and whether the row to add pull requests is open
 let tab = "mine", choosing = false, authorOpen = true;   // the two lists on the main page
@@ -684,19 +684,44 @@ function issueRow(i) {
       h("div", { class: "title", dir: "auto" }, i.title),
       h("div", { class: "sub" }, h("span", { class: "num" }, i.id), h("span", { class: "repo" }, where),
         h("span", { class: "why" }, i.status || ""), i.updated && h("span", { class: "when", title: whenLong(i.updated) }, when(i.updated)))),
-    model.claude?.app && h("div", { class: "acts" }, h("button", { class: "btn merge", title: `New session in ${model.claude.app.name}`, "aria-label": `Start ${i.id} in Claude`,
-      onclick: () => send("startClaude", { key: i.key }) }, "Start in Claude"))),
+    model.claude?.app && h("div", { class: "acts" }, startButton(i))),
     folderAsk?.key === i.key && folderForm());
 }
-// Asked once for each project: a Jira issue doesn't say where its code is.
+// Start in Claude Code, the Claude desktop app or Copilot CLI: a menu of those installed, the one used last first.
+function startButton(i) {
+  const c = model.claude, apps = [c.app, ...c.apps.filter(a => a.id !== c.app.id)];
+  const go = a => send("startClaude", { key: i.key, app: a.id });
+  if (apps.length === 1) return h("button", { class: "btn merge", title: `New session in ${c.app.name}`, onclick: () => go(c.app) }, `Start in ${c.app.name}`);
+  return h("button", { class: "btn merge", "aria-haspopup": "menu", title: "Start a new session about this issue", onclick: e => startMenu(e.currentTarget, apps, go) }, "Start in…");
+}
+function startMenu(anchor, apps, go) {
+  closeMenu();
+  const menu = h("div", { class: "menu", role: "menu" }, apps.map(a => h("button", { role: "menuitem", onclick: () => { closeMenu(); go(a); } }, a.name)));
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect(), m = menu.getBoundingClientRect();
+  menu.style.left = Math.max(6, Math.min(r.left, innerWidth - m.width - 6)) + "px";
+  menu.style.top = (r.bottom + m.height + 6 > innerHeight ? Math.max(6, r.top - m.height - 2) : r.bottom + 2) + "px";
+  const away = e => { if (!menu.contains(e.target)) closeMenu(); };
+  setTimeout(() => document.addEventListener("mousedown", away));
+  closeMenu = () => { menu.remove(); document.removeEventListener("mousedown", away); closeMenu = () => {}; };
+  menu.querySelector("button").focus({ focusVisible: false });
+}
+// Asked when no folder is remembered for the project and none has its repository: a Jira issue doesn't say where its
+// code is. The folders Claude was used in come first; "Other folder" is typed.
 function folderForm() {
-  const a = folderAsk, close = () => { folderAsk = null; render(); }, start = () => send("startClaude", { key: a.key, folder: a.text });
+  const a = folderAsk, close = () => { folderAsk = null; render(); }, start = () => send("startClaude", { key: a.key, folder: a.text, app: a.app });
+  const choices = a.choices || [], typing = !choices.length || !!a.other || (!!a.text && !choices.includes(a.text));
+  const home = p => p.replace(/^\/home\/[^/]+/, "~");
   return h("form", { class: "folder", "aria-label": "Folder to start in", onsubmit: e => { e.preventDefault(); start(); } },
     h("label", {}, h("span", {}, `Folder with the code of ${a.project}. pr2bar remembers it.`),
-      h("input", { class: "in", id: "folder", value: a.text, placeholder: "~/src/shop", spellcheck: "false", autocomplete: "off", oninput: e => a.text = e.target.value,
+      choices.length > 0 && h("select", { id: typing ? null : "folder", style: "width:100%;margin-bottom:5px", onchange: e => { if (e.target.value === "-") return; a.other = e.target.value === ""; a.text = e.target.value; render(); $("folder")?.focus(); } },
+        !a.text && !a.other && h("option", { value: "-", selected: true }, "Choose a folder"),
+        choices.map(c => h("option", { value: c, selected: c === a.text && !a.other, title: c }, home(c))),
+        h("option", { value: "", selected: typing && !!(a.other || a.text) }, "Other folder…")),
+      typing && h("input", { class: "in", id: "folder", value: a.text, placeholder: "~/src/shop", spellcheck: "false", autocomplete: "off", oninput: e => a.text = e.target.value,
         onkeydown: e => { if (e.key === "Escape") { e.stopPropagation(); close(); } } })),
     a.problem && h("div", { class: "err", role: "alert" }, a.problem),
-    h("div", { class: "btns" }, h("button", { class: "btn go", type: "submit" }, "Start"), h("button", { class: "btn", type: "button", onclick: close }, "Cancel")));
+    h("div", { class: "btns" }, h("button", { class: "btn go", type: "submit", disabled: !typing && !a.text }, "Start"), h("button", { class: "btn", type: "button", onclick: close }, "Cancel")));
 }
 // Settings, with the Jira form open.
 function connectJira() { editing.jira = true; showSettings(); document.querySelector('[data-host="jira"] input')?.focus(); }
@@ -947,10 +972,9 @@ function issueSettings() {
 }
 function claudeSettings() {
   const c = model.claude, folders = Object.entries(c?.folders || {});
-  if (!c?.app) return h("p", { style: "margin:8px 0 0" }, "To start a Claude session from an issue, install Claude Code and send it a message once, or install the Claude desktop app.");
-  return [h("label", { class: "opt" }, h("span", {}, "Start in Claude opens"), h("select", { onchange: e => send("setClaudeApp", { id: e.target.value }) },
-      c.apps.map(a => h("option", { value: a.id, selected: a.id === c.app.id }, a.name)))),
-    folders.length > 0 && h("p", { style: "margin:8px 0 2px" }, "Folders it starts in. Remove one to be asked again."),
+  if (!c?.app) return h("p", { style: "margin:8px 0 0" }, "To start a session from an issue, install Claude Code and send it a message once, the Claude desktop app, or Copilot CLI.");
+  return [h("p", { style: "margin:8px 0 2px" }, `Start in… opens ${c.apps.map(a => a.name).join(", ")}. GitHub and GitLab issues start in the folder whose git origin is their repository.`),
+    folders.length > 0 && h("p", { style: "margin:8px 0 2px" }, "Folders chosen for a project. Remove one to be asked again."),
     folders.map(([project, folder]) => h("div", { class: "opt", style: "min-height:24px" },
       h("span", { title: `${project}\n${folder}`, style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, `${project.slice(project.indexOf("/") + 1)}: ${folder}`),
       iconButton(I.close, `Remove the folder of ${project}`, () => send("forgetClaudeFolder", { id: project }))))].flat();
@@ -1037,8 +1061,8 @@ const app = {
     if (problem) mergeProblem[key] = { text: problem, scope };
     if (!renaming) render();
   },
-  askFolder(key, project, text, problem) {
-    folderAsk = { key, project, text, problem };
+  askFolder(key, project, text, problem, choices, app) {
+    folderAsk = { key, project, text, problem, choices, app };
     render();
     $("folder")?.focus();
   },

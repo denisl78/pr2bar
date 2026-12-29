@@ -1179,7 +1179,7 @@ fn message(app: AppHandle, body: Value) {
                 open_link(&app, &url);
             }
         }
-        "startClaude" => start_claude(&app, &text("key"), body.get("folder").and_then(Value::as_str)),
+        "startClaude" => start_claude(&app, &text("key"), body.get("folder").and_then(Value::as_str), body.get("app").and_then(Value::as_str)),
         "setClaudeApp" => {
             let Some(chosen) = ClaudeApp::ALL.into_iter().find(|a| a.id() == id) else { return };
             let shared = shared(&app);
@@ -1603,33 +1603,81 @@ fn restart_into_update(app: &AppHandle) {
 /// The Claude apps whose links open here.
 #[cfg(target_os = "linux")]
 fn installed_claude_apps() -> Vec<ClaudeApp> {
-    ClaudeApp::ALL.into_iter().filter(|a| gio::AppInfo::default_for_uri_scheme(a.scheme()).is_some()).collect()
+    ClaudeApp::ALL
+        .into_iter()
+        .filter(|a| match a.scheme() {
+            Some(scheme) => gio::AppInfo::default_for_uri_scheme(scheme).is_some(),
+            None => find_program("copilot").is_some(),
+        })
+        .collect()
+}
+
+/// A program on the PATH, or in ~/.local/bin, which an app started from the menu may not have on its PATH.
+fn find_program(name: &str) -> Option<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
+    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Opens Copilot CLI in a terminal, in the folder, with the prompt on the clipboard to paste: Copilot would run a
+/// prompt given at its start right away, and the issue's title is written by others, so the user sends it.
+#[cfg(target_os = "linux")]
+fn start_copilot(app: &AppHandle, prompt: &str, folder: &str) {
+    let Some(copilot) = find_program("copilot") else { return toast(app, "Copilot CLI isn't installed here.", false) };
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let Some((terminal, args)) = claude::terminal_command(&desktop, |t| find_program(t).is_some(), folder) else {
+        return toast(app, "No terminal was found to open Copilot CLI in.", false);
+    };
+    let _ = app.clipboard().write_text(prompt);
+    match std::process::Command::new(terminal).args(args).arg(copilot).current_dir(folder).spawn() {
+        Ok(_) => toast(app, "Copilot CLI is opening. The prompt is copied: paste it there, read it, then press Enter.", false),
+        Err(e) => toast(app, &format!("Couldn't open {terminal}: {e}"), false),
+    }
 }
 
 /// Not looked up here: the system says so itself if nothing opens the link.
 #[cfg(not(target_os = "linux"))]
 fn installed_claude_apps() -> Vec<ClaudeApp> {
-    ClaudeApp::ALL.to_vec()
+    ClaudeApp::ALL.into_iter().filter(|a| a.scheme().is_some()).collect()
 }
 
-/// Opens a new Claude session about an issue. Without a folder for its project, the page asks for one, which is remembered.
-fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>) {
+/// The folders Claude Code and the Claude desktop app were used in, the most recent first.
+fn known_claude_folders() -> Vec<claude::KnownFolder> {
+    let Some(home) = dirs::home_dir() else { return vec![] };
+    claude::known_folders(&home, dirs::config_dir().map(|c| c.join("Claude")).as_deref())
+}
+
+/// Opens a new Claude session about an issue, in `chosen` (from the button's menu) or else the last one used.
+/// The folder is the one the user picks, else the one remembered for its project, else the one whose git origin is the
+/// issue's repository. Without any, the page asks, offering the folders Claude was used in; the answer is remembered.
+fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>, chosen: Option<&str>) {
     let shared = shared(app);
     let Some(issue) = discovery(&shared).saved.issues.iter().find(|i| i.key == key).cloned() else { return };
     let p = prefs(&shared);
-    let Some(target) = ClaudeApp::choose(&p.claude_app, &installed_claude_apps()) else {
+    let Some(target) = ClaudeApp::choose(chosen.unwrap_or(&p.claude_app), &installed_claude_apps()) else {
         return toast(app, "Claude isn't installed here.", false);
     };
+    if p.claude_app != target.id() {
+        let mut p = shared.prefs.lock().unwrap();
+        p.claude_app = target.id().into();
+        p.save(&shared.store);
+    }
     let mut folder = None;
     if target.needs_folder() {
         let project = claude::folder_key(&issue);
-        let known = p.claude_folders.get(&project);
-        let Some(text) = typed.or(known.map(String::as_str)) else {
-            return run_js(app, &format!("app.askFolder({}, {}, \"\", null)", js(key), js(claude::project_label(&issue))));
+        let remembered = p.claude_folders.get(&project).cloned();
+        let known = known_claude_folders();
+        let ask = |text: &str, problem: Option<String>| {
+            let choices: Vec<&str> = known.iter().take(15).map(|f| f.path.as_str()).collect();
+            run_js(app, &format!("app.askFolder({}, {}, {}, {}, {}, {})", js(key), js(claude::project_label(&issue)), js(text), js(problem), js(choices), js(target.id())));
         };
-        match claude::folder(text, dirs::home_dir().as_deref()) {
+        let Some(text) = typed.map(str::to_string).or(remembered.clone()).or_else(|| claude::folder_for(&issue, &known)) else {
+            return ask("", None);
+        };
+        match claude::folder(&text, dirs::home_dir().as_deref()) {
             Ok(path) => {
-                if known != Some(&path) {
+                // Only what the user picked is remembered: a repository's folder is found again by itself.
+                if typed.is_some() && remembered.as_ref() != Some(&path) {
                     let mut p = shared.prefs.lock().unwrap();
                     p.claude_folders.insert(project, path.clone());
                     p.save(&shared.store);
@@ -1637,12 +1685,16 @@ fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>) {
                 folder = Some(path);
             }
             // Also for a remembered one that is gone.
-            Err(problem) => return run_js(app, &format!("app.askFolder({}, {}, {}, {})", js(key), js(claude::project_label(&issue)), js(text), js(problem))),
+            Err(problem) => return ask(&text, Some(problem)),
         }
     }
     run_js(app, "app.folderDone()");
     push(app);
     hide(app);
+    #[cfg(target_os = "linux")]
+    if target == ClaudeApp::Copilot {
+        return start_copilot(app, &claude::prompt(&issue), folder.as_deref().unwrap_or("."));
+    }
     open_link(app, &target.link(&claude::prompt(&issue), folder.as_deref()));
 }
 
