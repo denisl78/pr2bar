@@ -237,9 +237,9 @@ turn. Bitbucket, GitHub and GitLab don't know about this order, so it doesn't st
 ## Coding agents
 
 In Settings, click **Set up** next to an agent. pr2bar adds its MCP server and instructions, and for Claude Code the
-permissions, and shows which files that changes. It supports Claude Code, Codex, GitHub Copilot, Cursor, Gemini CLI,
-Windsurf and the Claude desktop app. Everything else in those files stays as it is, each file is copied to
-`<name>.pr2bar-backup` first, and **Remove** takes out only what pr2bar added.
+permissions, and shows which files that changes. It supports Claude Code, Codex, Copilot CLI, Copilot in JetBrains IDEs,
+VS Code, Cursor, Gemini CLI, Windsurf and the Claude desktop app. Everything else in those files stays as it is, each
+file is copied to `<name>.pr2bar-backup` first, and **Remove** takes out only what pr2bar added.
 
 ## MCP server
 

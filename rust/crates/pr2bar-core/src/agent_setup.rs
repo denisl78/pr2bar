@@ -96,10 +96,30 @@ impl AgentSetup {
             },
             Agent {
                 id: "copilot",
-                name: "GitHub Copilot",
-                signs: vec![".copilot".into(), format!("{support}Code/User")],
+                name: "Copilot CLI",
+                signs: vec![".copilot".into()],
                 server: Server::Json { file: ".copilot/mcp-config.json".into(), list: "mcpServers", entry: &[("type", "\"local\""), ("tools", "[\"*\"]")] },
                 notes: Some(".copilot/copilot-instructions.md"),
+                permissions: None,
+            },
+            // The Copilot plugin of IntelliJ IDEA and the other JetBrains IDEs. It keeps its settings in ~/.config on
+            // macOS too, not with the other apps.
+            Agent {
+                id: "copilot-jetbrains",
+                name: "Copilot in JetBrains IDEs",
+                signs: vec![".config/github-copilot/intellij".into()],
+                server: Server::Json { file: ".config/github-copilot/intellij/mcp.json".into(), list: "servers", entry: &[("type", "\"stdio\"")] },
+                notes: Some(".config/github-copilot/intellij/global-copilot-instructions.md"),
+                permissions: None,
+            },
+            // VS Code's own MCP servers, for its Copilot Chat and the other extensions that use them. It has no
+            // instructions file for all projects: the MCP server tells its rules itself.
+            Agent {
+                id: "vscode",
+                name: "VS Code",
+                signs: vec![format!("{support}Code/User")],
+                server: Server::Json { file: format!("{support}Code/User/mcp.json"), list: "servers", entry: &[("type", "\"stdio\"")] },
+                notes: None,
                 permissions: None,
             },
             Agent {

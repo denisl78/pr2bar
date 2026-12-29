@@ -99,10 +99,10 @@ list, so a pull request that an agent adds shows in the panel a second later, an
 ### The quick way: Set up
 
 Open Settings (right click on the icon, Settings…), and under Coding agents click Set up next to an agent. pr2bar
-finds Claude Code, the Claude desktop app, Codex, GitHub Copilot, Cursor, Gemini CLI and Windsurf. It adds its MCP
-server and, where the agent has them, instructions and permissions. Everything else in those files stays as it is, each
-file is copied to `<name>.pr2bar-backup` first, and Remove takes out only what pr2bar added. Restart the agent
-afterwards: the Claude desktop app, for one, reads its settings only when it starts.
+finds Claude Code, the Claude desktop app, Codex, Copilot CLI, Copilot in JetBrains IDEs, VS Code, Cursor, Gemini CLI
+and Windsurf. It adds its MCP server and, where the agent has them, instructions and permissions. Everything else in
+those files stays as it is, each file is copied to `<name>.pr2bar-backup` first, and Remove takes out only what pr2bar
+added. Restart the agent afterwards: the Claude desktop app, for one, reads its settings only when it starts.
 
 To do it yourself instead, the program is `/usr/bin/pr2bar` if you installed a package, or `~/.local/bin/pr2bar` if
 you built it. `command -v pr2bar` tells you which. The examples below use the
