@@ -153,6 +153,20 @@ If it doesn't connect:
 - **"Jira rejected the email or token":** check that the email is your Atlassian account's, and that the token was made without
   scopes.
 
+## Start an issue in Claude or Copilot
+
+Point at an issue in the Issues tab and click **Start in…**, then pick where: Claude Code in a terminal, Code or Chat in
+the Claude desktop app, or Copilot CLI. The menu lists only what is installed. A new session opens with the issue's key,
+title and link. Nothing is sent until you press Enter there.
+
+- **Claude** gets the prompt typed in. Claude Code counts as installed once you have sent it a message in a terminal.
+- **Copilot CLI** opens in a terminal, with the prompt copied: paste it, read it, then press Enter. Copilot would run a
+  prompt given at its start right away, and an issue's title is written by others.
+- **The folder:** a GitHub or GitLab issue starts in the folder whose git `origin` is its repository, among the folders
+  Claude Code and the Claude desktop app were used in. Otherwise pr2bar asks, offering those folders, the most recent
+  first, and remembers the answer for that Jira project or repository. Settings lists these answers.
+- **The description isn't included.** For Claude to read the rest of a Jira issue, connect Jira to Claude too.
+
 ## Use
 
 - Copy one or more links (or a whole message containing them), open the app, press Ctrl+V.

@@ -8,6 +8,7 @@ use crate::credentials::Credentials;
 use crate::{badge, notify};
 use pr2bar_core::agent_setup::{self, AgentSetup};
 use pr2bar_core::changes::ChangeEvent;
+use pr2bar_core::claude::{self, ClaudeApp};
 use pr2bar_core::client::{Client, Credential, ServiceError};
 use pr2bar_core::discovery::{Discovery, Findings, Search};
 use pr2bar_core::models::{Removed, now};
@@ -78,11 +79,15 @@ struct Prefs {
     jira_projects: String,
     /// Jira statuses to leave out, for finished ones that a workflow doesn't count as done.
     jira_hidden: String,
+    /// Where an issue starts a new Claude session: a `ClaudeApp` id.
+    claude_app: String,
+    /// The folder to start in, for each Jira project or repository: {"acme.atlassian.net/PROJ": "/home/me/src/shop"}.
+    claude_folders: BTreeMap<String, String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, keep_merged: None, collapsed_owners: vec![], scope_note_off: false, order: "recent".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into() }
+        Prefs { find_mine: true, add_found: true, reviews: true, review_notify: true, comment_notify: true, review_count: false, find_days: 0, clean_merged: true, keep_merged: None, collapsed_owners: vec![], scope_note_off: false, order: "recent".into(), check_for_updates: true, issues: true, issue_notify: true, jira_projects: String::new(), jira_hidden: pr2bar_core::issues::HIDDEN_STATUSES.into(), claude_app: ClaudeApp::Terminal.id().into(), claude_folders: BTreeMap::new() }
     }
 }
 
@@ -783,6 +788,12 @@ fn push(app: &AppHandle) {
         let d = discovery(&shared);
         (if p.find_mine { d.new_ones() } else { vec![] }, d.reviews(), d.saved.repos.clone(), d.problems.clone())
     };
+    let claude_apps = installed_claude_apps();
+    let claude = json!({
+        "app": ClaudeApp::choose(&p.claude_app, &claude_apps).map(|a| json!({"id": a.id(), "name": a.name()})),
+        "apps": claude_apps.iter().map(|a| json!({"id": a.id(), "name": a.name()})).collect::<Vec<_>>(),
+        "folders": p.claude_folders,
+    });
     let model = json!({
         "groups": s.groups, "prs": s.prs, "settings": s.settings, "lastRefresh": s.last_refresh, "refreshing": refreshing,
         "connections": connections, "launchAtLogin": app.autolaunch().is_enabled().unwrap_or(false), "notificationsBlocked": false,
@@ -790,7 +801,7 @@ fn push(app: &AppHandle) {
         "agents": agents, "busyAgents": busy_agents, "restartAgents": restart_agents, "update": update, "checkForUpdates": p.check_for_updates, "outdatedAgents": outdated, "installed": installed,
         "found": found, "reviews": reviews, "find": {"mine": p.find_mine, "add": p.add_found, "reviews": p.reviews, "notify": p.review_notify, "comments": p.comment_notify, "count": p.review_count, "days": p.find_days, "keepMerged": p.keep_merged(), "collapsedOwners": p.collapsed_owners,
                  "issues": p.issues, "issueNotify": p.issue_notify, "jiraProjects": p.jira_projects, "jiraHidden": p.jira_hidden},
-        "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira,
+        "issues": if p.issues { issues } else { vec![] }, "issueProblems": issue_problems, "jira": jira, "claude": claude,
         "repos": repos, "findProblems": problems, "scopeNote": !p.scope_note_off, "order": p.order,
     });
     run_js(app, &format!("app.update({model})"));
@@ -1167,6 +1178,26 @@ fn message(app: AppHandle, body: Value) {
                 hide(&app);
                 open_link(&app, &url);
             }
+        }
+        "startClaude" => start_claude(&app, &text("key"), body.get("folder").and_then(Value::as_str), body.get("app").and_then(Value::as_str)),
+        "setClaudeApp" => {
+            let Some(chosen) = ClaudeApp::ALL.into_iter().find(|a| a.id() == id) else { return };
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.claude_app = chosen.id().into();
+                p.save(&shared.store);
+            }
+            push(&app);
+        }
+        "forgetClaudeFolder" => {
+            let shared = shared(&app);
+            {
+                let mut p = shared.prefs.lock().unwrap();
+                p.claude_folders.remove(&id);
+                p.save(&shared.store);
+            }
+            push(&app);
         }
         "setKeepMerged" => {
             let keep = match body.get("keep") {
@@ -1568,6 +1599,104 @@ fn restart_into_update(app: &AppHandle) {
 }
 
 // Issues
+
+/// The Claude apps whose links open here.
+#[cfg(target_os = "linux")]
+fn installed_claude_apps() -> Vec<ClaudeApp> {
+    ClaudeApp::ALL
+        .into_iter()
+        .filter(|a| match a.scheme() {
+            Some(scheme) => gio::AppInfo::default_for_uri_scheme(scheme).is_some(),
+            None => find_program("copilot").is_some(),
+        })
+        .collect()
+}
+
+/// A program on the PATH, or in ~/.local/bin, which an app started from the menu may not have on its PATH.
+fn find_program(name: &str) -> Option<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
+    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Opens Copilot CLI in a terminal, in the folder, with the prompt on the clipboard to paste: Copilot would run a
+/// prompt given at its start right away, and the issue's title is written by others, so the user sends it.
+#[cfg(target_os = "linux")]
+fn start_copilot(app: &AppHandle, prompt: &str, folder: &str) {
+    let Some(copilot) = find_program("copilot") else { return toast(app, "Copilot CLI isn't installed here.", false) };
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let Some((terminal, args)) = claude::terminal_command(&desktop, |t| find_program(t).is_some(), folder) else {
+        return toast(app, "No terminal was found to open Copilot CLI in.", false);
+    };
+    let _ = app.clipboard().write_text(prompt);
+    match std::process::Command::new(terminal).args(args).arg(copilot).current_dir(folder).spawn() {
+        Ok(_) => toast(app, "Copilot CLI is opening. The prompt is copied: paste it there, read it, then press Enter.", false),
+        Err(e) => toast(app, &format!("Couldn't open {terminal}: {e}"), false),
+    }
+}
+
+/// Not looked up here: the system says so itself if nothing opens the link.
+#[cfg(not(target_os = "linux"))]
+fn installed_claude_apps() -> Vec<ClaudeApp> {
+    ClaudeApp::ALL.into_iter().filter(|a| a.scheme().is_some()).collect()
+}
+
+/// The folders Claude Code and the Claude desktop app were used in, the most recent first.
+fn known_claude_folders() -> Vec<claude::KnownFolder> {
+    let Some(home) = dirs::home_dir() else { return vec![] };
+    claude::known_folders(&home, dirs::config_dir().map(|c| c.join("Claude")).as_deref())
+}
+
+/// Opens a new Claude session about an issue, in `chosen` (from the button's menu) or else the last one used.
+/// The folder is the one the user picks, else the one remembered for its project, else the one whose git origin is the
+/// issue's repository. Without any, the page asks, offering the folders Claude was used in; the answer is remembered.
+fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>, chosen: Option<&str>) {
+    let shared = shared(app);
+    let Some(issue) = discovery(&shared).saved.issues.iter().find(|i| i.key == key).cloned() else { return };
+    let p = prefs(&shared);
+    let Some(target) = ClaudeApp::choose(chosen.unwrap_or(&p.claude_app), &installed_claude_apps()) else {
+        return toast(app, "Claude isn't installed here.", false);
+    };
+    if p.claude_app != target.id() {
+        let mut p = shared.prefs.lock().unwrap();
+        p.claude_app = target.id().into();
+        p.save(&shared.store);
+    }
+    let mut folder = None;
+    if target.needs_folder() {
+        let project = claude::folder_key(&issue);
+        let remembered = p.claude_folders.get(&project).cloned();
+        let known = known_claude_folders();
+        let ask = |text: &str, problem: Option<String>| {
+            let choices: Vec<&str> = known.iter().take(15).map(|f| f.path.as_str()).collect();
+            run_js(app, &format!("app.askFolder({}, {}, {}, {}, {}, {})", js(key), js(claude::project_label(&issue)), js(text), js(problem), js(choices), js(target.id())));
+        };
+        let Some(text) = typed.map(str::to_string).or(remembered.clone()).or_else(|| claude::folder_for(&issue, &known)) else {
+            return ask("", None);
+        };
+        match claude::folder(&text, dirs::home_dir().as_deref()) {
+            Ok(path) => {
+                // Only what the user picked is remembered: a repository's folder is found again by itself.
+                if typed.is_some() && remembered.as_ref() != Some(&path) {
+                    let mut p = shared.prefs.lock().unwrap();
+                    p.claude_folders.insert(project, path.clone());
+                    p.save(&shared.store);
+                }
+                folder = Some(path);
+            }
+            // Also for a remembered one that is gone.
+            Err(problem) => return ask(&text, Some(problem)),
+        }
+    }
+    run_js(app, "app.folderDone()");
+    push(app);
+    hide(app);
+    #[cfg(target_os = "linux")]
+    if target == ClaudeApp::Copilot {
+        return start_copilot(app, &claude::prompt(&issue), folder.as_deref().unwrap_or("."));
+    }
+    open_link(app, &target.link(&claude::prompt(&issue), folder.as_deref()));
+}
 
 /// Issues assigned to the user from every connected source: Jira sites, and the GitHub and GitLab servers with a token.
 /// Returns the newly assigned ones.
