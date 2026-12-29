@@ -142,3 +142,54 @@ fn the_page_shows_the_instructions_the_app_uses() {
     let shipped = fs::read_to_string(format!("{root}/rust/crates/pr2bar/agent-instructions.md")).unwrap();
     assert!(docs.contains(&shipped));
 }
+
+/// The Copilot plugin of JetBrains IDEs: its own servers list, next to the user's other servers and their secrets.
+#[test]
+fn copilot_in_jetbrains_ides() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let claude: ClaudeRunner = Arc::new(|_: &[String]| true);
+    let setup = AgentSetup { home: home.clone(), binary: "/usr/bin/pr2bar".into(), instructions: "## pr2bar\nUse it.\n".into(), claude, app_settings: ".config/".into() };
+    let mcp = ".config/github-copilot/intellij/mcp.json";
+    let notes = ".config/github-copilot/intellij/global-copilot-instructions.md";
+    let before = "{\n  \"inputs\": [],\n  \"servers\": {\n    \"jenkins\": {\n      \"type\": \"stdio\",\n      \"command\": \"/opt/jenkins-mcp\",\n      \"args\": [],\n      \"env\": {\"TOKEN\": \"secret\"}\n    }\n  }\n}\n";
+    write(&home, mcp, before);
+    write(&home, notes, "Always answer in English.\n");
+    let found = setup.status().into_iter().find(|a| a.id == "copilot-jetbrains").expect("found by its folder");
+    assert_eq!(found.name, "Copilot in JetBrains IDEs");
+    assert_eq!(found.todo, ["MCP server", "instructions"]);
+    assert_eq!(found.files, [format!("~/{mcp}"), format!("~/{notes}")]);
+
+    setup.set_up("copilot-jetbrains").unwrap();
+    let after: serde_json::Value = serde_json::from_str(&text(&home, mcp)).unwrap();
+    assert_eq!(after["servers"]["pr2bar"], serde_json::json!({"type": "stdio", "command": "/usr/bin/pr2bar", "args": ["--mcp"]}));
+    assert_eq!(after["servers"]["jenkins"]["env"]["TOKEN"], "secret", "the other servers stay as they are");
+    assert_eq!(after["inputs"], serde_json::json!([]));
+    assert_eq!(text(&home, notes), "Always answer in English.\n\n<!-- pr2bar:start -->\n## pr2bar\nUse it.\n<!-- pr2bar:end -->\n", "added after the user's own");
+    assert!(setup.status().into_iter().find(|a| a.id == "copilot-jetbrains").unwrap().todo.is_empty());
+
+    setup.remove("copilot-jetbrains").unwrap();
+    assert_eq!(text(&home, mcp), before, "removing restores it");
+    assert_eq!(text(&home, notes), "Always answer in English.\n");
+}
+
+/// VS Code: its MCP servers for all projects, in a file that may not exist yet.
+#[test]
+fn vs_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let claude: ClaudeRunner = Arc::new(|_: &[String]| true);
+    let setup = AgentSetup { home: home.clone(), binary: "/usr/bin/pr2bar".into(), instructions: "## pr2bar\nUse it.\n".into(), claude, app_settings: ".config/".into() };
+    write(&home, ".config/Code/User/settings.json", "{}");
+    let ids: Vec<String> = setup.status().into_iter().map(|a| a.id).collect();
+    assert_eq!(ids, ["vscode"], "VS Code alone isn't Copilot CLI");
+    let found = &setup.status()[0];
+    assert_eq!((found.todo.clone(), found.paste_instructions), (vec!["MCP server".to_string()], true), "no instructions file of its own");
+    setup.set_up("vscode").unwrap();
+    let mcp: serde_json::Value = serde_json::from_str(&text(&home, ".config/Code/User/mcp.json")).unwrap();
+    assert_eq!(mcp["servers"]["pr2bar"], serde_json::json!({"type": "stdio", "command": "/usr/bin/pr2bar", "args": ["--mcp"]}));
+    assert_eq!(text(&home, ".config/Code/User/settings.json"), "{}", "its settings stay as they are");
+    setup.remove("vscode").unwrap();
+    let mcp: serde_json::Value = serde_json::from_str(&text(&home, ".config/Code/User/mcp.json")).unwrap();
+    assert!(mcp["servers"].get("pr2bar").is_none(), "removed again");
+}
