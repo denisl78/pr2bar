@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: jirafile:">
+<title>pr2bar-ui</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --text: rgba(0,0,0,.86); --second: rgba(0,0,0,.56); --faint: rgba(0,0,0,.32);
+  --line: rgba(0,0,0,.1); --hover: rgba(0,0,0,.055); --field: #fff; --menu: #f4f4f6; --tab: #fff;
+  --focus: #0a62cf; --on-focus: #fff; --merged: #1b7d36; --conflict: #c22a1e; --blocked: #96590a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: rgba(255,255,255,.9); --second: rgba(255,255,255,.6); --faint: rgba(255,255,255,.34);
+    --line: rgba(255,255,255,.12); --hover: rgba(255,255,255,.08); --field: #2c2c2e; --menu: #232325; --tab: #2c2c2e;
+    --focus: #64adff; --on-focus: #0b1a2b; --merged: #4fce6c; --conflict: #ff7569; --blocked: #f1b14a;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; overflow: hidden; }
+body { font: 13px/1.4 "Inter", "Cantarell", "Ubuntu", sans-serif; color: var(--text); background: var(--field);
+  display: grid; grid-template-columns: 220px 1fr; cursor: default; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.btn { height: 26px; padding: 0 10px; border-radius: 6px; background: var(--tab); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap; }
+.btn:hover { background: var(--hover); }
+.btn.go { background: var(--focus); color: var(--on-focus); box-shadow: none; }
+.btn.stop { color: var(--conflict); }
+.link { color: var(--focus); }
+.link:hover { text-decoration: underline; }
+.in { height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--field); width: 100%; }
+textarea.in { height: auto; min-height: 70px; padding: 6px 8px; font-family: ui-monospace, monospace; font-size: 12px; resize: vertical; }
+select.in { padding: 0 4px; }
+
+aside { background: var(--menu); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+aside h1 { font-size: 13px; font-weight: 600; padding: 14px 14px 4px; }
+aside .site { font-size: 11.5px; color: var(--second); padding: 0 14px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+aside nav { flex: 1; overflow-y: auto; padding: 0 6px; }
+aside nav button { display: flex; width: 100%; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px; text-align: left; }
+aside nav button:hover { background: var(--hover); }
+aside nav button.on { background: var(--hover); font-weight: 600; }
+aside nav .count { margin-left: auto; color: var(--second); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+aside .foot { padding: 10px; border-top: 1px solid var(--line); display: flex; gap: 6px; }
+
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#tabs { display: flex; align-items: center; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); background: var(--menu); min-height: 37px; }
+#tabs .tab { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 12px; border-radius: 7px 7px 0 0; max-width: 220px; color: var(--second); }
+#tabs .tab.on { background: var(--field); color: var(--text); box-shadow: 0 0 0 1px var(--line); clip-path: inset(-1px -1px 0 -1px); }
+#tabs .tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tabs .x { width: 18px; height: 18px; border-radius: 4px; color: var(--second); }
+#tabs .x:hover { background: var(--hover); }
+#tabs .find { margin-left: auto; margin-bottom: 4px; color: var(--second); font-size: 12px; }
+#content { flex: 1; overflow-y: auto; padding: 16px 22px 40px; }
+
+.bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.bar h2 { font-size: 17px; font-weight: 600; }
+.bar .grow { flex: 1; }
+.muted { color: var(--second); }
+.small { font-size: 12px; }
+.problem { color: var(--conflict); margin: 8px 0; }
+.empty { color: var(--second); padding: 30px 0; text-align: center; }
+
+table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+th { text-align: left; font-weight: 500; font-size: 11.5px; color: var(--second); padding: 4px 8px; border-bottom: 1px solid var(--line); }
+td { padding: 6px 8px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+tbody tr:hover { background: var(--hover); cursor: pointer; }
+.group td { background: var(--menu); font-weight: 600; font-size: 12px; cursor: default; }
+.group:hover td { background: var(--menu); }
+.lozenge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .02em;
+  background: var(--hover); color: var(--second); }
+.lozenge.indeterminate { background: color-mix(in srgb, var(--focus) 16%, transparent); color: var(--focus); }
+.lozenge.done { background: color-mix(in srgb, var(--merged) 16%, transparent); color: var(--merged); }
+
+.issue h2 { font-size: 20px; font-weight: 600; margin: 2px 0 8px; }
+.issue .key { color: var(--second); font-size: 12px; }
+.issue .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-bottom: 14px; color: var(--second); font-size: 12px; }
+.issue section { margin: 20px 0; }
+.issue section h3 { font-size: 12px; font-weight: 600; color: var(--second); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 8px; }
+.fields { display: grid; grid-template-columns: minmax(120px, 200px) 1fr; gap: 4px 14px; }
+.fields .name { color: var(--second); }
+.fields .val { overflow-wrap: anywhere; user-select: text; }
+.doc { line-height: 1.55; user-select: text; overflow-wrap: anywhere; }
+.doc p, .doc ul, .doc ol, .doc pre, .doc blockquote, .doc table, .doc .panel { margin: 0 0 8px; }
+.doc ul, .doc ol { padding-left: 22px; }
+.doc pre { background: var(--menu); padding: 8px 10px; border-radius: 6px; overflow-x: auto; font-size: 12px; }
+.doc code { font-family: ui-monospace, monospace; font-size: 12px; }
+.doc blockquote { border-left: 3px solid var(--line); padding-left: 10px; color: var(--second); }
+.doc .panel { padding: 8px 12px; border-radius: 6px; background: var(--hover); }
+.doc table { border: 1px solid var(--line); table-layout: auto; }
+.doc td, .doc th { border: 1px solid var(--line); white-space: normal; }
+.doc img { max-width: 100%; border-radius: 4px; }
+.doc .mention { color: var(--focus); }
+.doc a { color: var(--focus); }
+.comment { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.comment.mine { border-color: color-mix(in srgb, var(--focus) 45%, var(--line)); }
+.comment .who { font-weight: 600; font-size: 12px; margin-bottom: 6px; }
+.comment .who span { font-weight: 400; color: var(--second); margin-left: 6px; }
+.files { display: flex; flex-wrap: wrap; gap: 10px; }
+.file { width: 150px; font-size: 12px; }
+.file img { width: 150px; height: 100px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); background: var(--menu); }
+.file .ph { width: 150px; height: 100px; border-radius: 6px; border: 1px solid var(--line); display: grid; place-items: center; color: var(--second); background: var(--menu); }
+.file div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px; }
+.rel { display: flex; gap: 8px; padding: 3px 0; align-items: baseline; }
+.rel .kind { color: var(--second); min-width: 120px; }
+.hist { font-size: 12px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+
+.editor { max-width: 860px; }
+.editor .row { display: grid; grid-template-columns: 170px 120px 1fr 26px; gap: 6px; margin-bottom: 6px; }
+.editor label.title { display: block; font-size: 12px; color: var(--second); margin: 14px 0 5px; }
+.editor .cols { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.editor .cols label { display: flex; gap: 5px; align-items: center; }
+.editor .mode { display: flex; gap: 4px; margin: 6px 0 4px; }
+.editor .mode button.on { background: var(--hover); font-weight: 600; }
+.editor .jql { font-family: ui-monospace, monospace; font-size: 12px; color: var(--second); overflow-wrap: anywhere; user-select: text; margin-top: 8px; }
+
+#switcher { position: fixed; inset: 0; background: rgba(0,0,0,.22); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
+#switcher[hidden] { display: none; }
+#switcher .box { width: min(620px, 90vw); background: var(--field); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.3); overflow: hidden; }
+#switcher input { width: 100%; border: 0; border-bottom: 1px solid var(--line); padding: 12px 14px; background: transparent; font-size: 15px; }
+#switcher .list { max-height: 50vh; overflow-y: auto; }
+#switcher .item { display: flex; gap: 10px; padding: 7px 14px; align-items: baseline; }
+#switcher .item.on, #switcher .item:hover { background: var(--hover); }
+#switcher .item .key { color: var(--second); min-width: 90px; font-size: 12px; }
+#toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--field); padding: 6px 12px; border-radius: 6px; }
+#toast[hidden] { display: none; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>pr2bar-ui</h1>
+  <div class="site" id="site"></div>
+  <nav id="views" aria-label="Views"></nav>
+  <div class="foot"><button class="btn" id="newview">New view</button></div>
+</aside>
+<main>
+  <div id="tabs" role="tablist"></div>
+  <div id="content"></div>
+</main>
+<div id="switcher" hidden><div class="box" role="dialog" aria-label="Find an issue">
+  <input id="find" placeholder="Find an issue by key or words" spellcheck="false" autocomplete="off">
+  <div class="list" id="found"></div>
+</div></div>
+<div id="toast" hidden></div>
+<script>
+const $ = id => document.getElementById(id);
+const send = (action, data = {}) => window.webkit?.messageHandlers?.app
+  ? window.webkit.messageHandlers.app.postMessage({ action, ...data })
+  : (window.sent ||= []).push({ action, ...data });
+
+// Builds elements. Text always goes in as text, so nothing an issue says can become markup.
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "value" || k === "checked" || k === "disabled") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...kids.flat().filter(x => x != null && x !== false));
+  return el;
+}
+// HTML made in pr2bar-core from Jira's documents, with every text and address escaped there.
+function doc(html) {
+  const el = h("div", { class: "doc" });
+  el.innerHTML = html || "";
+  return el;
+}
+
+let model = { site: null, views: [], fields: [] };
+let current = { kind: "view", id: null };
+let tabs = [];                 // issue keys open as tabs
+const viewData = {}, issueData = {}, loading = new Set();
+let editing = null;            // the view being edited: { view, isNew, preview }
+let toastTimer;
+
+const ago = iso => {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 86400 * 30) return `${Math.round(s / 86400)} d ago`;
+  return new Date(iso).toLocaleDateString();
+};
+const when = iso => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+const lozenge = (name, category) => h("span", { class: "lozenge " + (category || "") }, name || "");
+const fieldName = id => (model.fields.find(f => f[0] === id) || [id, id])[1];
+
+function toast(text) {
+  clearTimeout(toastTimer);
+  $("toast").textContent = text; $("toast").hidden = false;
+  toastTimer = setTimeout(() => $("toast").hidden = true, 3500);
+}
+
+// The side: views and their counts.
+function renderSide() {
+  $("site").textContent = model.site || "Jira isn't connected";
+  $("views").replaceChildren(...model.views.map(v => h("button", { class: current.kind === "view" && current.id === v.id ? "on" : "",
+    onclick: () => openView(v.id) }, h("span", {}, v.name), viewData[v.id]?.issues && h("span", { class: "count" }, String(viewData[v.id].issues.length) + (viewData[v.id].more ? "+" : "")))));
+}
+
+// The tabs: the view open now, then the issues opened from it.
+function renderTabs() {
+  const view = model.views.find(v => v.id === current.id) || model.views.find(v => v.id === lastView);
+  const viewTab = view && h("button", { class: "tab" + (current.kind !== "issue" ? " on" : ""), role: "tab", onclick: () => openView(view.id) }, h("span", {}, view.name));
+  $("tabs").replaceChildren(viewTab || "", ...tabs.map((key, i) => h("div", { class: "tab" + (current.kind === "issue" && current.key === key ? " on" : ""), role: "tab", title: issueData[key]?.summary || key },
+    h("button", { onclick: () => openIssue(key) }, h("span", {}, i < 9 ? `${key}` : key)),
+    h("button", { class: "x", "aria-label": `Close ${key}`, onclick: () => closeTab(key) }, "×"))),
+    h("button", { class: "find", onclick: openSwitcher, title: "Find an issue (Ctrl+K)" }, "Find… Ctrl+K"));
+}
+
+let lastView = null;
+function openView(id) {
+  current = { kind: "view", id }; lastView = id; editing = null;
+  if (!viewData[id] && !loading.has(id)) { loading.add(id); send("loadView", { id }); }
+  render();
+}
+function openIssue(key) {
+  key = key.toUpperCase();
+  if (!tabs.includes(key)) tabs.push(key);
+  current = { kind: "issue", key }; editing = null;
+  if (!issueData[key] && !loading.has(key)) { loading.add(key); send("openIssue", { key }); }
+  render();
+}
+function closeTab(key) {
+  const i = tabs.indexOf(key);
+  tabs = tabs.filter(k => k !== key);
+  if (current.kind === "issue" && current.key === key) {
+    if (tabs.length) openIssue(tabs[Math.max(0, i - 1)]); else openView(lastView || model.views[0]?.id);
+  } else render();
+}
+
+function render() {
+  renderSide(); renderTabs();
+  const c = $("content");
+  if (!model.site) return c.replaceChildren(notConnected());
+  if (editing) return c.replaceChildren(editor());
+  if (current.kind === "issue") return c.replaceChildren(issuePage(current.key));
+  c.replaceChildren(viewPage(model.views.find(v => v.id === current.id)));
+}
+
+function notConnected() {
+  return h("div", { class: "empty" }, h("p", {}, "pr2bar-ui uses pr2bar's Jira connection, and there is none yet."),
+    h("p", { style: "margin-top:8px" }, "In pr2bar, open Settings (right-click its icon) and connect Jira. pr2bar-ui sees it once you open it again."));
+}
+
+// A view: its issues as a table, grouped as it says.
+function viewPage(view) {
+  if (!view) return h("div", { class: "empty" }, "No views. Make one with New view.");
+  const data = viewData[view.id];
+  const bar = h("div", { class: "bar" }, h("h2", {}, view.name), h("span", { class: "grow" }),
+    data?.issues && h("span", { class: "muted small" }, `${data.issues.length}${data.more ? "+" : ""} issues`),
+    h("button", { class: "btn", onclick: () => { delete viewData[view.id]; openView(view.id); } }, "Refresh"),
+    h("button", { class: "btn", onclick: () => editView(view) }, "Edit view"));
+  if (!data) return h("div", {}, bar, h("div", { class: "empty" }, "Loading…"));
+  const out = [bar];
+  if (data.problem) out.push(h("div", { class: "problem" }, data.problem));
+  if (!data.issues?.length) { out.push(h("div", { class: "empty" }, "Nothing in this view.")); return h("div", {}, ...out); }
+  const cols = view.columns.length ? view.columns : [{ field: "key" }, { field: "summary" }];
+  const head = h("tr", {}, cols.map(c => h("th", { style: c.width ? `width:${c.width}px` : (c.field === "summary" ? "" : "width:130px") }, fieldName(c.field))));
+  const cell = (issue, field) => {
+    if (field === "key") return h("td", { class: "muted" }, issue.key);
+    if (field === "status") return h("td", {}, lozenge(issue.status, issue.category));
+    if (field === "updated" || field === "created") return h("td", { class: "muted", title: when(issue.fields[field]) }, ago(issue.fields[field]));
+    return h("td", { title: issue.fields[field] || "" }, issue.fields[field] || "");
+  };
+  const rows = [];
+  const groupOf = i => view.group === "status" ? i.status : view.group ? (i.fields[view.group] || "None") : "";
+  const groups = [];
+  for (const i of data.issues) { const g = groupOf(i); if (!groups.includes(g)) groups.push(g); }
+  for (const g of groups) {
+    const mine = data.issues.filter(i => groupOf(i) === g);
+    if (view.group) rows.push(h("tr", { class: "group" }, h("td", { colspan: cols.length }, `${g} · ${mine.length}`)));
+    for (const i of mine) rows.push(h("tr", { onclick: () => openIssue(i.key) }, cols.map(c => cell(i, c.field))));
+  }
+  out.push(h("table", {}, h("thead", {}, head), h("tbody", {}, rows)));
+  if (data.more) out.push(h("p", { class: "muted small", style: "margin-top:8px" }, "Showing the first ones. Narrow the view to see the rest."));
+  return h("div", {}, ...out);
+}
+
+// The view editor: rules or JQL, the columns, and a preview of what it finds.
+const RULE_FIELDS = [["project", "Project"], ["status", "Status"], ["assignee", "Assignee"], ["reporter", "Reporter"], ["type", "Type"],
+  ["priority", "Priority"], ["labels", "Labels"], ["sprint", "Sprint"], ["text", "Text"], ["updated", "Updated"]];
+const OPS = { is: "is", isNot: "is not", contains: "contains", withinDays: "within days" };
+const opsFor = f => f === "text" ? ["contains"] : f === "updated" ? ["withinDays"] : ["is", "isNot"];
+let previewSeq = 0, previewTimer;
+
+function editView(view) {
+  editing = { view: JSON.parse(JSON.stringify(view)), isNew: false, preview: null, mode: view.jql ? "jql" : "rules" };
+  render(); preview();
+}
+function newView() {
+  const id = "view-" + Math.random().toString(36).slice(2, 9);
+  editing = { view: { id, name: "New view", rules: [{ field: "assignee", op: "is", values: ["me"] }], jql: "", columns: model.views[0]?.columns || [{ field: "key" }, { field: "summary" }, { field: "status" }], group: "status" }, isNew: true, preview: null, mode: "rules" };
+  render(); preview();
+}
+function preview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => { const request = ++previewSeq; send("previewView", { view: editing.view, request }); }, 400);
+}
+function editor() {
+  const e = editing, v = e.view;
+  const changed = () => preview();
+  const ruleRow = (r, i) => h("div", { class: "row" },
+    h("select", { class: "in", onchange: ev => { r.field = ev.target.value; r.op = opsFor(r.field)[0]; render(); changed(); } },
+      RULE_FIELDS.map(([f, n]) => h("option", { value: f, selected: f === r.field }, n))),
+    h("select", { class: "in", onchange: ev => { r.op = ev.target.value; changed(); } }, opsFor(r.field).map(o => h("option", { value: o, selected: o === r.op }, OPS[o]))),
+    h("input", { class: "in", value: (r.values || []).join(", "), placeholder: r.field === "assignee" || r.field === "reporter" ? "me, or names" : r.field === "status" ? "done, or status names" : "comma between values",
+      oninput: ev => { r.values = ev.target.value.split(",").map(x => x.trim()).filter(Boolean); changed(); } }),
+    h("button", { class: "btn", "aria-label": "Remove this rule", onclick: () => { v.rules.splice(i, 1); render(); changed(); } }, "×"));
+  const p = e.preview;
+  return h("div", { class: "editor" },
+    h("div", { class: "bar" }, h("h2", {}, e.isNew ? "New view" : "Edit view"), h("span", { class: "grow" }),
+      !e.isNew && h("button", { class: "btn stop", onclick: () => { saveViews(model.views.filter(x => x.id !== v.id)); editing = null; current = { kind: "view", id: model.views[0]?.id }; } }, "Delete view"),
+      h("button", { class: "btn", onclick: () => { editing = null; render(); } }, "Cancel"),
+      h("button", { class: "btn go", onclick: () => { const list = e.isNew ? [...model.views, v] : model.views.map(x => x.id === v.id ? v : x); if (e.mode === "rules") v.jql = ""; delete viewData[v.id]; saveViews(list); editing = null; openView(v.id); } }, "Save")),
+    h("label", { class: "title" }, "Name"), h("input", { class: "in", value: v.name, oninput: ev => v.name = ev.target.value }),
+    h("div", { class: "mode" }, h("button", { class: "btn" + (e.mode === "rules" ? " on" : ""), onclick: () => { e.mode = "rules"; v.jql = ""; render(); changed(); } }, "Rules"),
+      h("button", { class: "btn" + (e.mode === "jql" ? " on" : ""), onclick: () => { e.mode = "jql"; if (!v.jql) v.jql = p?.result?.jql || ""; render(); changed(); } }, "JQL")),
+    e.mode === "rules"
+      ? h("div", {}, v.rules.map(ruleRow), h("button", { class: "link", onclick: () => { v.rules.push({ field: "project", op: "is", values: [] }); render(); } }, "Add a rule"),
+          h("p", { class: "muted small", style: "margin-top:6px" }, "Finished issues are left out unless a rule asks for status done. “Is not” keeps issues where the field is empty."))
+      : h("textarea", { class: "in", rows: 4, value: v.jql, spellcheck: "false", oninput: ev => { v.jql = ev.target.value; changed(); } }),
+    h("label", { class: "title" }, "Columns"),
+    h("div", { class: "cols" }, model.fields.map(([f, n]) => h("label", {}, h("input", { type: "checkbox", checked: v.columns.some(c => c.field === f),
+      onchange: ev => { v.columns = ev.target.checked ? [...v.columns, { field: f, width: 0 }] : v.columns.filter(c => c.field !== f); } }), n))),
+    h("label", { class: "title" }, "Group by"),
+    h("select", { class: "in", style: "width:200px", onchange: ev => v.group = ev.target.value },
+      [["", "Nothing"], ["status", "Status"], ["assignee", "Assignee"], ["priority", "Priority"], ["issuetype", "Type"], ["project", "Project"]].map(([g, n]) => h("option", { value: g, selected: g === (v.group || "") }, n))),
+    h("label", { class: "title" }, "Preview"),
+    h("div", { id: "preview" }, previewBlock(p)));
+}
+// Only this part changes when a preview comes, so typing in the editor keeps its place.
+function previewBlock(p) {
+  if (!p) return h("p", { class: "muted" }, "Looking…");
+  return h("div", {}, p.result?.problem && h("div", { class: "problem" }, p.result.problem),
+    h("p", {}, `${p.result?.issues?.length || 0}${p.result?.more ? "+" : ""} issues`, (p.result?.issues || []).slice(0, 5).map(i => h("span", { class: "muted" }, " · ", i.key))),
+    h("div", { class: "jql" }, p.result?.jql || ""));
+}
+function saveViews(list) { send("saveViews", { views: list }); model.views = list; render(); }
+
+// The issue page: everything about one issue.
+function issuePage(key) {
+  const d = issueData[key];
+  if (!d) return h("div", { class: "empty" }, `Loading ${key}…`);
+  if (d.problem) return h("div", {}, h("div", { class: "problem" }, `${key}: ${d.problem}`), h("button", { class: "btn", onclick: () => { delete issueData[key]; openIssue(key); } }, "Try again"));
+  const section = (title, ...kids) => h("section", {}, h("h3", {}, title), ...kids);
+  const relRow = r => h("div", { class: "rel" }, r.kind && h("span", { class: "kind" }, r.kind), h("button", { class: "link", onclick: () => openIssue(r.key) }, r.key), h("span", {}, r.summary || ""), r.status && lozenge(r.status));
+  const sorted = d.comments || [];
+  return h("div", { class: "issue" },
+    h("div", { class: "bar" }, h("span", { class: "key" }, [d.project, d.key].filter(Boolean).join(" · ")), h("span", { class: "grow" }),
+      h("button", { class: "btn", onclick: () => { delete issueData[key]; openIssue(key); } }, "Refresh"),
+      h("button", { class: "btn", onclick: () => send("openInJira", { key }) }, "Open in Jira")),
+    h("h2", {}, d.summary || key),
+    h("div", { class: "meta" }, lozenge(d.status, d.category), d.type && h("span", {}, d.type), d.priority && h("span", {}, d.priority),
+      h("span", {}, "Assignee: ", d.assignee || "nobody"), d.reporter && h("span", {}, "Reporter: ", d.reporter),
+      h("span", { title: when(d.updated) }, "Updated ", ago(d.updated)), d.moves?.length && h("span", { title: "Changing status comes in the next version" }, "Can move to: ", d.moves.join(", "))),
+    d.parent && h("div", { class: "rel" }, h("span", { class: "kind" }, "Part of"), h("button", { class: "link", onclick: () => openIssue(d.parent.key) }, d.parent.key), h("span", {}, d.parent.summary || "")),
+    section("Description", d.description ? doc(d.description) : h("p", { class: "muted" }, "No description.")),
+    d.files?.length > 0 && section(`Files · ${d.files.length}`, h("div", { class: "files" }, d.files.map(f => h("div", { class: "file", title: f.name },
+      (f.mime || "").startsWith("image/") ? h("img", { src: `jirafile://localhost/${f.id}?thumb=1`, alt: f.name, loading: "lazy" }) : h("div", { class: "ph" }, (f.name.split(".").pop() || "file").toUpperCase()),
+      h("div", {}, f.name))))),
+    section("Fields", h("div", { class: "fields" }, (d.fields || []).flatMap(f => [h("div", { class: "name" }, f.name), h("div", { class: "val" }, f.text)]))),
+    (d.links?.length || d.subtasks?.length) ? section("Links", d.subtasks.map(t => relRow({ kind: "subtask", ...t })), d.links.map(relRow)) : null,
+    section(`Comments · ${d.commentTotal || 0}`, sorted.length ? sorted.map(c => h("div", { class: "comment" + (c.mine ? " mine" : "") },
+        h("div", { class: "who" }, c.author || "Someone", h("span", { title: when(c.at) }, ago(c.at), c.edited && c.edited !== c.at ? " · edited" : "")), doc(c.html)))
+      : h("p", { class: "muted" }, "No comments."),
+      (d.commentTotal || 0) > sorted.length && h("button", { class: "link", onclick: () => send("moreComments", { key, start: sorted.length, newestFirst: true }) }, "Show older comments")),
+    d.history?.length > 0 && section("History", h("details", {}, h("summary", { class: "muted" }, `${d.history.length} changes, newest first`),
+      d.history.map(e => h("div", { class: "hist" }, h("b", {}, e.who || "Someone"), " ", h("span", { class: "muted", title: when(e.at) }, ago(e.at)), ": ",
+        e.changes.map(c => `${c.field}: ${c.from ?? "—"} → ${c.to ?? "—"}`).join("; "))))));
+}
+
+// The switcher: Ctrl+K, a key or words.
+let foundList = [], foundOn = 0, findTimer;
+function openSwitcher() { $("switcher").hidden = false; $("find").value = ""; foundList = []; renderFound(); $("find").focus(); }
+function closeSwitcher() { $("switcher").hidden = true; }
+function renderFound() {
+  $("found").replaceChildren(...foundList.map((i, n) => h("div", { class: "item" + (n === foundOn ? " on" : ""), onclick: () => { closeSwitcher(); openIssue(i.key); } },
+    h("span", { class: "key" }, i.key), h("span", {}, i.summary || ""))));
+}
+$("find").addEventListener("input", e => { clearTimeout(findTimer); const text = e.target.value; findTimer = setTimeout(() => send("find", { text }), 250); });
+$("find").addEventListener("keydown", e => {
+  if (e.key === "Escape") closeSwitcher();
+  else if (e.key === "ArrowDown") { foundOn = Math.min(foundList.length - 1, foundOn + 1); renderFound(); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { foundOn = Math.max(0, foundOn - 1); renderFound(); e.preventDefault(); }
+  else if (e.key === "Enter") {
+    const pick = foundList[foundOn] || (/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(e.target.value.trim()) && { key: e.target.value.trim() });
+    if (pick) { closeSwitcher(); openIssue(pick.key); }
+  }
+});
+$("switcher").addEventListener("mousedown", e => { if (e.target.id === "switcher") closeSwitcher(); });
+$("newview").addEventListener("click", newView);
+
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openSwitcher(); }
+  else if ((e.ctrlKey || e.metaKey) && /^[1-9]$/.test(e.key)) { const key = tabs[+e.key - 1]; if (key) { e.preventDefault(); openIssue(key); } }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "w" && current.kind === "issue") { e.preventDefault(); closeTab(current.key); }
+  else if (e.key === "Escape" && editing) { editing = null; render(); }
+});
+// Links in Jira's texts open in the browser, through the app, which takes only web and mail addresses.
+document.addEventListener("click", e => {
+  const a = e.target.closest("a[href]");
+  if (a) { e.preventDefault(); send("openLink", { url: a.getAttribute("href") }); }
+});
+// Views refresh by themselves every five minutes.
+setInterval(() => { if (current.kind === "view" && current.id && !editing) { send("loadView", { id: current.id }); } }, 300000);
+
+const app = {
+  start(m) {
+    model = m;
+    if (!current.id) current = { kind: "view", id: m.views[0]?.id };
+    if (m.site && current.id) openView(current.id); else render();
+  },
+  theme(t) {
+    const root = document.documentElement.style;
+    for (const [name, value] of Object.entries(t.vars)) root.setProperty(name, value);
+    root.setProperty("color-scheme", t.dark ? "dark" : "light");
+    if (t.font) document.body.style.font = t.font;
+  },
+  viewLoaded({ id, result }) { loading.delete(id); viewData[id] = result; render(); },
+  previewed({ request, result }) {
+    if (!editing || request !== previewSeq) return;
+    editing.preview = { result };
+    $("preview")?.replaceChildren(previewBlock(editing.preview));
+  },
+  viewsSaved(list, problem) { model.views = list; if (problem) toast(`The views weren't saved: ${problem}`); render(); },
+  issueLoaded({ key, result }) { loading.delete(key); issueData[key] = result; render(); },
+  moreComments({ key, comments, problem }) {
+    if (problem) return toast(problem);
+    if (issueData[key]) { issueData[key].comments = [...issueData[key].comments, ...comments]; render(); }
+  },
+  found({ text, result }) { if (text !== $("find").value) return; foundList = result.issues || []; foundOn = 0; renderFound(); },
+};
+window.app = app;
+send("ready");
+</script>
+</body>
+</html>

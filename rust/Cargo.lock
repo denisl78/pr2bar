@@ -3083,6 +3083,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pr2bar-ui"
+version = "2.5.3"
+dependencies = [
+ "dirs 7.0.0",
+ "pr2bar-core",
+ "pr2bar-desktop",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+]
+
+[[package]]
 name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

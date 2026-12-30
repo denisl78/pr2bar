@@ -1,0 +1,24 @@
+[package]
+name = "pr2bar-ui"
+description = "A Jira window on pr2bar's code: your own views, and the whole of an issue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pr2bar-core.workspace = true
+pr2bar-desktop.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+tauri = "2"
+tauri-plugin-opener = "2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# Serves the built-in page. Without it Tauri expects a development server.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
