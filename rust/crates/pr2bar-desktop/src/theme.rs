@@ -97,25 +97,28 @@ fn font() -> Option<String> {
     Some(format!("{size}pt/1.35 \"{family}\", sans-serif"))
 }
 
-/// Sends the theme to the page.
-pub fn send(app: &AppHandle) {
+/// How an app runs a script in its page.
+pub type RunJs = fn(&AppHandle, &str);
+
+/// Sends the theme to the page, as `app.theme(...)`.
+pub fn send(app: &AppHandle, run_js: RunJs) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(theme) = current(&handle) {
-            crate::app::run_js(&handle, &format!("app.theme({theme})"));
+            run_js(&handle, &format!("app.theme({theme})"));
         }
     });
 }
 
 /// Sends it again whenever the theme, the font, or the preference for dark changes.
-pub fn watch(app: &AppHandle) {
+pub fn watch(app: &AppHandle, run_js: RunJs) {
     let Some(settings) = gtk::Settings::default() else { return };
     for property in ["gtk-theme-name", "gtk-font-name", "gtk-application-prefer-dark-theme"] {
         let app = app.clone();
         settings.connect_notify_local(Some(property), move |_, _| {
             // GTK reloads the theme after telling; read it once that is done.
             let app = app.clone();
-            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || send(&app));
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || send(&app, run_js));
         });
     }
 }

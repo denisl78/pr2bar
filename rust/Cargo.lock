@@ -3040,10 +3040,10 @@ dependencies = [
  "gdk",
  "gio",
  "gtk",
- "keyring",
  "ksni",
  "notify-rust",
  "pr2bar-core",
+ "pr2bar-desktop",
  "serde",
  "serde_json",
  "tauri",
@@ -3059,6 +3059,7 @@ name = "pr2bar-core"
 version = "2.5.3"
 dependencies = [
  "dirs 7.0.0",
+ "keyring",
  "percent-encoding",
  "regex",
  "reqwest",
@@ -3066,6 +3067,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "pr2bar-desktop"
+version = "2.5.3"
+dependencies = [
+ "dirs 7.0.0",
+ "gdk",
+ "gio",
+ "gtk",
+ "pr2bar-core",
+ "serde_json",
+ "tauri",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 pr2bar-core.workspace = true
+pr2bar-desktop.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
@@ -16,7 +17,6 @@ tauri-plugin-autostart = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-keyring = "4"
 notify-rust = "4"
 
 [build-dependencies]

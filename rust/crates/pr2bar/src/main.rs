@@ -3,14 +3,9 @@
 
 pub(crate) mod app;
 mod badge;
-mod credentials;
-#[cfg(target_os = "linux")]
-mod desktop;
 mod notify;
 #[cfg(target_os = "linux")]
 mod sni;
-#[cfg(target_os = "linux")]
-mod theme;
 #[cfg(target_os = "linux")]
 mod xtray;
 
@@ -36,6 +31,6 @@ fn main() -> ExitCode {
         };
     }
     #[cfg(target_os = "linux")]
-    desktop::prefer_x11();
+    pr2bar_desktop::desktop::prefer_x11();
     app::run(store)
 }

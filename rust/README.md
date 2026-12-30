@@ -6,7 +6,8 @@ pr2bar for Linux, and later macOS and Windows. To try it on a Mac, see [macOS](.
 
 | Crate | What |
 | --- | --- |
-| `pr2bar-core` | The list on disk, pull request links, coding agent sessions, the MCP server, and the Bitbucket, GitHub and GitLab clients. |
+| `pr2bar-core` | The list on disk, pull request links, coding agent sessions, the MCP server, the tokens in the keyring, and the Bitbucket, GitHub, GitLab and Jira clients. |
+| `pr2bar-desktop` | What the desktop apps share: following the GTK theme and GNOME's dark style, and opening Claude and Copilot from an issue. |
 | `pr2bar` | The program: the tray app (Tauri), and with `--mcp` the MCP server. Its page is `crates/pr2bar/ui/popover.html`. |
 
 ## 1. Install on Linux
