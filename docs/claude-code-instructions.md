@@ -44,12 +44,12 @@ call `wait_for`. Set an order only when it matters.
 **When you replace a PR with a new one:** add the new one to the same group and remove the old one.
 
 **Grouping:**
-- PRs from the same session that belong to the same piece of work go in one group, even across repos.
-- A single PR with no related ones: add it without a group.
-- When a second related PR appears, call `add_prs` with both links and the group name.
-  This moves the already tracked one into the group.
+- Every PR you create goes in a group named after its piece of work, even a single one.
+- PRs that belong to the same piece of work share that group, even across repos.
 - Before creating a group, call `list_prs` and reuse a group that already covers this work.
-- Unrelated work in the same session gets its own group, or none.
+- A tracked PR without a group that belongs to this work: call `add_prs` with its link and the group name.
+  This moves it into the group.
+- Unrelated work in the same session gets its own group.
 - Name groups after the work, in 2 to 5 words, starting with the ticket key if there is one.
   Example: "PROJ-123 Checkout redesign". Never use a repo or branch name alone.
 

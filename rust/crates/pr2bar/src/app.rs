@@ -140,6 +140,8 @@ struct Ui {
     had_focus: bool,
     /// A dropdown in the page is open. GTK shows it as a window of its own, which takes the focus.
     popup_open: bool,
+    /// The folder chooser is open: the window stays while it has the focus.
+    choosing_folder: bool,
     undo: Removed,
     ready_item: Option<MenuItem<Wry>>,
     /// The icon without a number, as RGBA, and its width.
@@ -213,6 +215,7 @@ pub fn run(mut store: Store) -> ExitCode {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(shared)
         .invoke_handler(tauri::generate_handler![message])
@@ -280,7 +283,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
                 std::thread::sleep(Duration::from_millis(200));
                 let main = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
-                    let popup = ui(&shared(&main)).popup_open;
+                    let popup = { let shared = shared(&main); let ui = ui(&shared); ui.popup_open || ui.choosing_folder };
                     let focused = main.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
                     if !popup && !focused {
                         hide(&main);
@@ -1179,6 +1182,7 @@ fn message(app: AppHandle, body: Value) {
                 open_link(&app, &url);
             }
         }
+        "chooseFolder" => choose_folder(&app, text("key"), body.get("app").and_then(Value::as_str).map(str::to_string), text("text")),
         "startClaude" => start_claude(&app, &text("key"), body.get("folder").and_then(Value::as_str), body.get("app").and_then(Value::as_str)),
         "setClaudeApp" => {
             let Some(chosen) = ClaudeApp::ALL.into_iter().find(|a| a.id() == id) else { return };
@@ -1612,11 +1616,70 @@ fn installed_claude_apps() -> Vec<ClaudeApp> {
         .collect()
 }
 
-/// A program on the PATH, or in ~/.local/bin, which an app started from the menu may not have on its PATH.
+/// A program on the PATH, or in ~/.local/bin and Homebrew's folders, which an app started from the menu or the Dock
+/// may not have on its PATH.
 fn find_program(name: &str) -> Option<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     dirs.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// The system's own folder chooser: Finder's on macOS, Explorer's on Windows, and GTK's on Linux. It opens in the typed folder, else in ~/src or the home folder. The folder chosen starts
+/// the issue, as if typed.
+fn choose_folder(app: &AppHandle, key: String, chosen_app: Option<String>, typed: String) {
+    use tauri_plugin_dialog::DialogExt;
+    let home = dirs::home_dir();
+    let start = claude::folder(&typed, home.as_deref())
+        .ok()
+        .map(std::path::PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join("src")).filter(|d| d.is_dir()))
+        .or(home);
+    let mut dialog = app.dialog().file().set_title("Folder with the code");
+    if let Some(start) = start {
+        dialog = dialog.set_directory(start);
+    }
+    if let Some(w) = window(app) {
+        dialog = dialog.set_parent(&w);
+    }
+    ui(&shared(app)).choosing_folder = true;
+    let done = app.clone();
+    dialog.pick_folder(move |picked| {
+        ui(&shared(&done)).choosing_folder = false;
+        match picked.and_then(|p| p.into_path().ok()) {
+            Some(path) => start_claude(&done, &key, Some(&path.to_string_lossy()), chosen_app.as_deref()),
+            // Back to the question, with the focus.
+            None => {
+                if let Some(w) = window(&done) {
+                    let _ = w.set_focus();
+                }
+            }
+        }
+    });
+}
+
+/// Opens Copilot CLI in Terminal, in the folder, with the prompt on the clipboard to paste. Terminal runs a command
+/// only as text for its shell: the folder and the program go in as AppleScript's `quoted form`, never as code.
+#[cfg(target_os = "macos")]
+fn start_copilot(app: &AppHandle, prompt: &str, folder: &str) {
+    let Some(copilot) = find_program("copilot") else { return toast(app, "Copilot CLI isn't installed here.", false) };
+    let _ = app.clipboard().write_text(prompt);
+    let script = [
+        "on run argv",
+        "tell application \"Terminal\"",
+        "do script \"cd \" & quoted form of (item 1 of argv) & \" && exec \" & quoted form of (item 2 of argv)",
+        "activate",
+        "end tell",
+        "end run",
+    ];
+    let mut command = std::process::Command::new("osascript");
+    for line in script {
+        command.arg("-e").arg(line);
+    }
+    match command.arg(folder).arg(copilot).spawn() {
+        Ok(_) => toast(app, "Copilot CLI is opening. The prompt is copied: paste it there, read it, then press Enter.", false),
+        Err(e) => toast(app, &format!("Couldn't open Terminal: {e}"), false),
+    }
 }
 
 /// Opens Copilot CLI in a terminal, in the folder, with the prompt on the clipboard to paste: Copilot would run a
@@ -1636,9 +1699,10 @@ fn start_copilot(app: &AppHandle, prompt: &str, folder: &str) {
 }
 
 /// Not looked up here: the system says so itself if nothing opens the link.
+/// On macOS the links are left to the system, and Copilot CLI is offered when it is installed. Not yet on Windows.
 #[cfg(not(target_os = "linux"))]
 fn installed_claude_apps() -> Vec<ClaudeApp> {
-    ClaudeApp::ALL.into_iter().filter(|a| a.scheme().is_some()).collect()
+    ClaudeApp::ALL.into_iter().filter(|a| a.scheme().is_some() || (cfg!(target_os = "macos") && find_program("copilot").is_some())).collect()
 }
 
 /// The folders Claude Code and the Claude desktop app were used in, the most recent first.
@@ -1691,7 +1755,7 @@ fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>, chosen: Option<
     run_js(app, "app.folderDone()");
     push(app);
     hide(app);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if target == ClaudeApp::Copilot {
         return start_copilot(app, &claude::prompt(&issue), folder.as_deref().unwrap_or("."));
     }

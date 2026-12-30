@@ -721,7 +721,8 @@ function folderForm() {
       typing && h("input", { class: "in", id: "folder", value: a.text, placeholder: "~/src/shop", spellcheck: "false", autocomplete: "off", oninput: e => a.text = e.target.value,
         onkeydown: e => { if (e.key === "Escape") { e.stopPropagation(); close(); } } })),
     a.problem && h("div", { class: "err", role: "alert" }, a.problem),
-    h("div", { class: "btns" }, h("button", { class: "btn go", type: "submit", disabled: !typing && !a.text }, "Start"), h("button", { class: "btn", type: "button", onclick: close }, "Cancel")));
+    h("div", { class: "btns" }, h("button", { class: "btn go", type: "submit", disabled: !typing && !a.text }, "Start"),
+      h("button", { class: "btn", type: "button", title: "Choose the folder in a file window", onclick: () => send("chooseFolder", { key: a.key, app: a.app, text: a.text || "" }) }, "Browse…"), h("button", { class: "btn", type: "button", onclick: close }, "Cancel")));
 }
 // Settings, with the Jira form open.
 function connectJira() { editing.jira = true; showSettings(); document.querySelector('[data-host="jira"] input')?.focus(); }
