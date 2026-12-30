@@ -530,15 +530,15 @@ fn utc(at: f64) -> String {
 pub const INSTRUCTIONS: &str = "The user's menu bar list of pull requests, in groups, one per piece of work. Bitbucket, GitHub and GitLab (merge requests) are supported. After opening a pull request for the user, offer to add it with add_prs.
 
 Groups:
-- A single pull request with no related ones goes in no group: leave group empty.
-- Pull requests that belong to the same piece of work share a group, even across repos. When a second related one appears, call add_prs with both links and the group name; that moves the one already tracked.
+- Every pull request you create goes in a group named after its piece of work, even a single one.
+- Pull requests that belong to the same piece of work share that group, even across repos. add_prs with a tracked pull request's link and the group name moves it there.
 - Before making a group, call list_prs and reuse a group that already covers the work.
 - Name a group after the work, in 2 to 5 words, starting with the ticket key if there is one, such as \"PROJ-123 Checkout redesign\". Never a repo or branch name alone.
 
 Only change pull requests and groups of the current work. Don't use clear_merged, remove_group or rename_group unless the user asks.";
 
 /// The `group` field of add_prs.
-pub const GROUP_FIELD: &str = "The piece of work it belongs with, such as \"PROJ-123 Checkout redesign\". Leave empty for a single pull request with no related ones. Reuse a name from list_prs when the work already has a group; a new name makes a new group.";
+pub const GROUP_FIELD: &str = "The piece of work it belongs with, such as \"PROJ-123 Checkout redesign\". Give one for every pull request you create, even a single one. Reuse a name from list_prs when the work already has a group; a new name makes a new group.";
 
 fn text_result(result: &Value) -> Value {
     let text = serde_json::to_string_pretty(result).unwrap_or_else(|_| "{}".into());
@@ -609,7 +609,7 @@ pub fn tools() -> Vec<Value> {
                     "status": {"type": "string", "enum": ["ready", "running", "blocked", "conflict", "draft", "merged", "declined", "unknown"],
                                "description": "Only this status."}}), &[], true, false),
         tool("add_prs", "Add pull requests",
-             "Track one or more Bitbucket or GitHub pull requests or GitLab merge requests, optionally in a group. Give a group only for related pull requests of one piece of work. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
+             "Track one or more Bitbucket or GitHub pull requests or GitLab merge requests, in the group of their piece of work, also for a single one. The group is created if it doesn't exist. A link that is already tracked moves to the given group. New ones remember this session, so the user can jump back to it from the app.",
              json!({"links": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Bitbucket, GitHub or GitLab pull request links, also from a company's own server."},
                     "group": text(GROUP_FIELD)}), &["links"], false, false),
         tool("link_session", "Link to this session",

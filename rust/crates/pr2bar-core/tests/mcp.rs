@@ -162,8 +162,8 @@ fn agents_are_told_how_to_group() {
     let told = init["result"]["instructions"].as_str().unwrap();
     assert_eq!(told, INSTRUCTIONS);
     for rule in [
-        "A single pull request with no related ones goes in no group: leave group empty.",
-        "call add_prs with both links and the group name",
+        "Every pull request you create goes in a group named after its piece of work, even a single one.",
+        "add_prs with a tracked pull request's link and the group name moves it there",
         "call list_prs and reuse a group that already covers the work",
         "Never a repo or branch name alone.",
         "Don't use clear_merged, remove_group or rename_group unless the user asks.",
@@ -173,6 +173,6 @@ fn agents_are_told_how_to_group() {
     let listed = send(&s, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let add = listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "add_prs").unwrap();
     assert_eq!(add["inputSchema"]["properties"]["group"]["description"], GROUP_FIELD);
-    assert!(GROUP_FIELD.contains("Leave empty for a single pull request with no related ones."));
-    assert!(add["description"].as_str().unwrap().contains("Give a group only for related pull requests of one piece of work."));
+    assert!(GROUP_FIELD.contains("Give one for every pull request you create, even a single one."));
+    assert!(add["description"].as_str().unwrap().contains("in the group of their piece of work, also for a single one."));
 }
