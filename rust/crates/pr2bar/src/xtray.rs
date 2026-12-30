@@ -50,11 +50,13 @@ fn raw(icon: &glib::Object) -> *mut gtk::ffi::GtkStatusIcon {
     icon.as_ptr() as *mut gtk::ffi::GtkStatusIcon
 }
 
-/// Shows the icon. `left` runs on a left click; the menu has the summary line, "Check now", "Settings…" and "Quit pr2bar".
+/// Shows the icon. `left` runs on a left click; the menu has the summary line, "Open pr2bar" (or, when `ui` is given,
+/// "Open pr2bar-ui" and "Minimize pr2bar-ui"), "Check now", "Settings…" and "Quit pr2bar".
 pub fn create(
     rgba: &[u8],
     size: u32,
     left: impl Fn() + 'static,
+    ui: Option<(Box<dyn Fn()>, Box<dyn Fn()>)>,
     check_now: impl Fn() + 'static,
     settings: impl Fn() + 'static,
     quit: impl Fn() + 'static,
@@ -66,17 +68,33 @@ pub fn create(
     let menu = gtk::Menu::new();
     let summary = gtk::MenuItem::with_label("Nothing ready to merge");
     summary.set_sensitive(false);
-    let open = gtk::MenuItem::with_label("Open pr2bar");
+    let open = gtk::MenuItem::with_label(if ui.is_some() { "Open pr2bar-ui" } else { "Open pr2bar" });
+    let minimize = gtk::MenuItem::with_label("Minimize pr2bar-ui");
     let check = gtk::MenuItem::with_label("Check now");
     let settings_item = gtk::MenuItem::with_label("Settings…");
     let quit_item = gtk::MenuItem::with_label("Quit pr2bar");
     let left = std::rc::Rc::new(left);
     let opener = left.clone();
-    open.connect_activate(move |_| opener());
+    let has_ui = ui.is_some();
+    match ui {
+        Some((open_ui, minimize_ui)) => {
+            open.connect_activate(move |_| open_ui());
+            minimize.connect_activate(move |_| minimize_ui());
+        }
+        None => {
+            open.connect_activate(move |_| opener());
+        }
+    }
     check.connect_activate(move |_| check_now());
     settings_item.connect_activate(move |_| settings());
     quit_item.connect_activate(move |_| quit());
-    for item in [&summary, &open, &check, &settings_item] {
+    for item in [&summary, &open] {
+        menu.append(item);
+    }
+    if has_ui {
+        menu.append(&minimize);
+    }
+    for item in [&check, &settings_item] {
         menu.append(item);
     }
     menu.append(&gtk::SeparatorMenuItem::new());

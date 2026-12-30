@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "pr2bar-ui",
+  "identifier": "io.github.denisl78.pr2bar-ui",
+  "build": { "frontendDist": "dist" },
+  "app": {
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm"],
+    "icon": ["icons/icon.png"],
+    "category": "DeveloperTool",
+    "shortDescription": "Jira, calm: your own views and the whole of an issue, next to pr2bar",
+    "longDescription": "pr2bar-ui shows your Jira issues in views you make, by simple rules or JQL, and the whole of each issue on one page. It uses pr2bar's Jira connection.",
+    "homepage": "https://github.com/denisl78/pr2bar",
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "depends": ["libc6 (>= 2.35)", "pr2bar (= 0.0.0)"]
+      },
+      "rpm": {
+        "depends": ["pr2bar = 0.0.0"]
+      }
+    }
+  }
+}

@@ -83,3 +83,18 @@ pub fn open_copilot(folder: &str) -> Result<(), String> {
 pub fn open_copilot(_folder: &str) -> Result<(), String> {
     Err("Copilot CLI can't be opened from here yet.".into())
 }
+
+/// Whether the Jira window, pr2bar-ui, is installed.
+pub fn ui_installed() -> bool {
+    find_program("pr2bar-ui").is_some()
+}
+
+/// Starts pr2bar-ui with these arguments. When it runs already, that one gets them: `--minimize` minimizes it,
+/// nothing brings it to the front.
+pub fn run_ui(args: &[&str]) -> Result<(), String> {
+    let program = find_program("pr2bar-ui").ok_or("pr2bar-ui isn't installed.")?;
+    let mut child = std::process::Command::new(program).args(args).spawn().map_err(|e| format!("Couldn't open pr2bar-ui: {e}"))?;
+    // Collected when it ends, right away when one runs already, so it doesn't stay behind as a zombie.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}

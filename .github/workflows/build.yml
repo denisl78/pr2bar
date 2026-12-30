@@ -69,6 +69,8 @@ jobs:
       - name: Make the .rpm package
         working-directory: rust/crates/pr2bar
         run: cargo tauri build --bundles rpm
+      - name: Make pr2bar-ui's .rpm package
+        run: bash ../packaging/bundle-ui.sh rpm
       - uses: actions/upload-artifact@v7
         with:
           name: pr2bar-rpm
@@ -110,12 +112,16 @@ jobs:
       - name: Make the .deb package
         working-directory: rust/crates/pr2bar
         run: cargo tauri build --bundles deb
-      - name: Check that the package asks for the glibc it needs
+      - name: Make pr2bar-ui's .deb package
+        run: bash ../packaging/bundle-ui.sh deb
+      - name: Check that the packages ask for the glibc they need
         run: |
-          needs=$(objdump -T target/release/pr2bar | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -V | tail -1)
-          asks=$(dpkg-deb -f target/release/bundle/deb/*.deb Depends | grep -oP 'libc6 \(>= \K[0-9.]+')
-          echo "needs $needs, asks for $asks"
-          test -n "$needs" && dpkg --compare-versions "$needs" le "$asks"
+          for program in pr2bar pr2bar-ui; do
+            needs=$(objdump -T "target/release/$program" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -V | tail -1)
+            asks=$(dpkg-deb -f target/release/bundle/deb/"${program}"_*.deb Depends | grep -oP 'libc6 \(>= \K[0-9.]+')
+            echo "$program needs $needs, asks for $asks"
+            test -n "$needs" && dpkg --compare-versions "$needs" le "$asks"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: pr2bar-deb
@@ -138,15 +144,18 @@ jobs:
         with:
           name: pr2bar-deb
           path: packages
-      - name: Install the package and start it
+      - name: Install the packages and start them
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update -q
+          # pr2bar-ui needs pr2bar: alone it must not install.
+          if apt-get install -yq --no-install-recommends ./packages/pr2bar-ui_*.deb; then echo "pr2bar-ui installed without pr2bar"; exit 1; fi
           apt-get install -yq --no-install-recommends ./packages/*.deb
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' |
             timeout 20 pr2bar --mcp | tee answer
           grep -q '"serverInfo"' answer
+          pr2bar-ui --version | grep -q "^pr2bar-ui "
 
   linux-release:
     # Apart from the build, so that only this short job, which runs no outside code, can write to the repository.

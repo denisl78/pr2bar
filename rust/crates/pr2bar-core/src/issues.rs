@@ -38,6 +38,13 @@ impl Issue {
     }
 }
 
+impl Issue {
+    /// A Jira issue as pr2bar-ui knows it, for Start in…
+    pub fn jira(site: &str, key: &str, title: &str, project: &str, status: Option<&str>) -> Issue {
+        Issue::new_from(&format!("https://{site}/browse/{key}"), key.into(), title, project.into(), status.map(str::to_string), "jira", site, None)
+    }
+}
+
 /// "https://acme.atlassian.net/browse/X-1", "acme.atlassian.net/" or "acme" become "acme.atlassian.net".
 pub fn jira_site(text: &str) -> Option<String> {
     let text = text.trim().to_lowercase();

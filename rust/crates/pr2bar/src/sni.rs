@@ -75,14 +75,17 @@ impl ksni::Tray for SniTray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        vec![
+        let mut items: Vec<MenuItem<Self>> = vec![
             StandardItem { label: self.summary.clone(), enabled: false, ..Default::default() }.into(),
-            StandardItem {
-                label: "Open pr2bar".into(),
-                activate: Box::new(|t: &mut Self| on_main(&t.app, crate::app::show)),
-                ..Default::default()
-            }
-            .into(),
+        ];
+        // With the Jira window installed, the menu opens and minimizes it; a click on the icon still opens pr2bar.
+        if pr2bar_desktop::launch::ui_installed() {
+            items.push(StandardItem { label: "Open pr2bar-ui".into(), activate: Box::new(|t: &mut Self| crate::app::open_ui(&t.app)), ..Default::default() }.into());
+            items.push(StandardItem { label: "Minimize pr2bar-ui".into(), activate: Box::new(|t: &mut Self| crate::app::minimize_ui(&t.app)), ..Default::default() }.into());
+        } else {
+            items.push(StandardItem { label: "Open pr2bar".into(), activate: Box::new(|t: &mut Self| on_main(&t.app, crate::app::show)), ..Default::default() }.into());
+        }
+        items.extend(vec![
             StandardItem {
                 label: "Check now".into(),
                 activate: Box::new(|t: &mut Self| crate::app::refresh(&t.app, false)),
@@ -102,7 +105,8 @@ impl ksni::Tray for SniTray {
                 ..Default::default()
             }
             .into(),
-        ]
+        ]);
+        items
     }
 
 }

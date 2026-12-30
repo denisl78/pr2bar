@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The page talks to the app only through its own `message` command.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
