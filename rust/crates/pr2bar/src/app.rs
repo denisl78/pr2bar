@@ -215,6 +215,7 @@ pub fn run(mut store: Store) -> ExitCode {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(shared)
         .invoke_handler(tauri::generate_handler![message])
@@ -1181,10 +1182,7 @@ fn message(app: AppHandle, body: Value) {
                 open_link(&app, &url);
             }
         }
-        "chooseFolder" => {
-            #[cfg(target_os = "linux")]
-            choose_folder(&app, text("key"), body.get("app").and_then(Value::as_str).map(str::to_string), text("text"));
-        }
+        "chooseFolder" => choose_folder(&app, text("key"), body.get("app").and_then(Value::as_str).map(str::to_string), text("text")),
         "startClaude" => start_claude(&app, &text("key"), body.get("folder").and_then(Value::as_str), body.get("app").and_then(Value::as_str)),
         "setClaudeApp" => {
             let Some(chosen) = ClaudeApp::ALL.into_iter().find(|a| a.id() == id) else { return };
@@ -1625,47 +1623,36 @@ fn find_program(name: &str) -> Option<std::path::PathBuf> {
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-#[cfg(target_os = "linux")]
-thread_local! {
-    /// The folder chooser, kept alive while it is open.
-    static CHOOSER: std::cell::RefCell<Option<gtk::FileChooserNative>> = const { std::cell::RefCell::new(None) };
-}
-
-/// The desktop's own folder chooser (through its portal where there is one), for the folder to start an issue in.
-/// It opens where the typed folder is, else in ~/src or the home folder. The folder chosen starts the issue, as if typed.
-#[cfg(target_os = "linux")]
+/// The system's own folder chooser: Finder's on macOS, Explorer's on Windows, and GTK's on Linux. It opens in the typed folder, else in ~/src or the home folder. The folder chosen starts
+/// the issue, as if typed.
 fn choose_folder(app: &AppHandle, key: String, chosen_app: Option<String>, typed: String) {
-    use gtk::prelude::*;
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let parent = handle.get_webview_window("main").and_then(|w| w.gtk_window().ok());
-        let dialog = gtk::FileChooserNative::new(Some("Folder with the code"), parent.as_ref(), gtk::FileChooserAction::SelectFolder, Some("Choose"), Some("Cancel"));
-        dialog.set_modal(true);
-        let home = dirs::home_dir();
-        let start = claude::folder(&typed, home.as_deref()).ok().map(std::path::PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join("src")).filter(|d| d.is_dir()))
-            .or(home);
-        if let Some(start) = start {
-            dialog.set_current_folder(start);
-        }
-        ui(&shared(&handle)).choosing_folder = true;
-        let done = handle.clone();
-        dialog.connect_response(move |chooser, response| {
-            ui(&shared(&done)).choosing_folder = false;
-            let picked = (response == gtk::ResponseType::Accept).then(|| chooser.filename()).flatten();
-            CHOOSER.with(|c| c.borrow_mut().take());
-            match picked {
-                Some(path) => start_claude(&done, &key, Some(&path.to_string_lossy()), chosen_app.as_deref()),
-                // Back to the question, with the focus.
-                None => {
-                    if let Some(w) = done.get_webview_window("main") {
-                        let _ = w.set_focus();
-                    }
+    use tauri_plugin_dialog::DialogExt;
+    let home = dirs::home_dir();
+    let start = claude::folder(&typed, home.as_deref())
+        .ok()
+        .map(std::path::PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join("src")).filter(|d| d.is_dir()))
+        .or(home);
+    let mut dialog = app.dialog().file().set_title("Folder with the code");
+    if let Some(start) = start {
+        dialog = dialog.set_directory(start);
+    }
+    if let Some(w) = window(app) {
+        dialog = dialog.set_parent(&w);
+    }
+    ui(&shared(app)).choosing_folder = true;
+    let done = app.clone();
+    dialog.pick_folder(move |picked| {
+        ui(&shared(&done)).choosing_folder = false;
+        match picked.and_then(|p| p.into_path().ok()) {
+            Some(path) => start_claude(&done, &key, Some(&path.to_string_lossy()), chosen_app.as_deref()),
+            // Back to the question, with the focus.
+            None => {
+                if let Some(w) = window(&done) {
+                    let _ = w.set_focus();
                 }
             }
-        });
-        dialog.show();
-        CHOOSER.with(|c| *c.borrow_mut() = Some(dialog));
+        }
     });
 }
 
