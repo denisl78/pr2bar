@@ -140,6 +140,8 @@ struct Ui {
     had_focus: bool,
     /// A dropdown in the page is open. GTK shows it as a window of its own, which takes the focus.
     popup_open: bool,
+    /// The folder chooser is open: the window stays while it has the focus.
+    choosing_folder: bool,
     undo: Removed,
     ready_item: Option<MenuItem<Wry>>,
     /// The icon without a number, as RGBA, and its width.
@@ -280,7 +282,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
                 std::thread::sleep(Duration::from_millis(200));
                 let main = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
-                    let popup = ui(&shared(&main)).popup_open;
+                    let popup = { let shared = shared(&main); let ui = ui(&shared); ui.popup_open || ui.choosing_folder };
                     let focused = main.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
                     if !popup && !focused {
                         hide(&main);
@@ -1179,6 +1181,10 @@ fn message(app: AppHandle, body: Value) {
                 open_link(&app, &url);
             }
         }
+        "chooseFolder" => {
+            #[cfg(target_os = "linux")]
+            choose_folder(&app, text("key"), body.get("app").and_then(Value::as_str).map(str::to_string), text("text"));
+        }
         "startClaude" => start_claude(&app, &text("key"), body.get("folder").and_then(Value::as_str), body.get("app").and_then(Value::as_str)),
         "setClaudeApp" => {
             let Some(chosen) = ClaudeApp::ALL.into_iter().find(|a| a.id() == id) else { return };
@@ -1617,6 +1623,50 @@ fn find_program(name: &str) -> Option<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     dirs.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// The folder chooser, kept alive while it is open.
+    static CHOOSER: std::cell::RefCell<Option<gtk::FileChooserNative>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The desktop's own folder chooser (through its portal where there is one), for the folder to start an issue in.
+/// It opens where the typed folder is, else in ~/src or the home folder. The folder chosen starts the issue, as if typed.
+#[cfg(target_os = "linux")]
+fn choose_folder(app: &AppHandle, key: String, chosen_app: Option<String>, typed: String) {
+    use gtk::prelude::*;
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let parent = handle.get_webview_window("main").and_then(|w| w.gtk_window().ok());
+        let dialog = gtk::FileChooserNative::new(Some("Folder with the code"), parent.as_ref(), gtk::FileChooserAction::SelectFolder, Some("Choose"), Some("Cancel"));
+        dialog.set_modal(true);
+        let home = dirs::home_dir();
+        let start = claude::folder(&typed, home.as_deref()).ok().map(std::path::PathBuf::from)
+            .or_else(|| home.as_ref().map(|h| h.join("src")).filter(|d| d.is_dir()))
+            .or(home);
+        if let Some(start) = start {
+            dialog.set_current_folder(start);
+        }
+        ui(&shared(&handle)).choosing_folder = true;
+        let done = handle.clone();
+        dialog.connect_response(move |chooser, response| {
+            ui(&shared(&done)).choosing_folder = false;
+            let picked = (response == gtk::ResponseType::Accept).then(|| chooser.filename()).flatten();
+            CHOOSER.with(|c| c.borrow_mut().take());
+            match picked {
+                Some(path) => start_claude(&done, &key, Some(&path.to_string_lossy()), chosen_app.as_deref()),
+                // Back to the question, with the focus.
+                None => {
+                    if let Some(w) = done.get_webview_window("main") {
+                        let _ = w.set_focus();
+                    }
+                }
+            }
+        });
+        dialog.show();
+        CHOOSER.with(|c| *c.borrow_mut() = Some(dialog));
+    });
 }
 
 /// Opens Copilot CLI in a terminal, in the folder, with the prompt on the clipboard to paste: Copilot would run a
