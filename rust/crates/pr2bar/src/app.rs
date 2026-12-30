@@ -4,11 +4,12 @@
 //! `message` command; the app answers by calling `app.update(...)`, `app.toast(...)` and so on in the page.
 //! Opening sessions and updates are still to come.
 
-use crate::credentials::Credentials;
+use pr2bar_core::credentials::Credentials;
 use crate::{badge, notify};
 use pr2bar_core::agent_setup::{self, AgentSetup};
 use pr2bar_core::changes::ChangeEvent;
 use pr2bar_core::claude::{self, ClaudeApp};
+use pr2bar_desktop::launch::{self, installed_claude_apps, known_claude_folders};
 use pr2bar_core::client::{Client, Credential, ServiceError};
 use pr2bar_core::discovery::{Discovery, Findings, Search};
 use pr2bar_core::models::{Removed, now};
@@ -224,9 +225,9 @@ pub fn run(mut store: Store) -> ExitCode {
             build_window(handle)?;
             build_tray(handle)?;
             #[cfg(target_os = "linux")]
-            crate::desktop::follow_dark_style(handle);
+            pr2bar_desktop::desktop::follow_dark_style(handle);
             #[cfg(target_os = "linux")]
-            crate::theme::watch(handle);
+            pr2bar_desktop::theme::watch(handle, run_js);
             watch(handle.clone());
             tick_every_10_seconds(handle.clone());
             list_changed(handle);
@@ -852,7 +853,7 @@ fn message(app: AppHandle, body: Value) {
         "ready" => {
             ui(&shared(&app)).page_ready = true;
             #[cfg(target_os = "linux")]
-            crate::theme::send(&app);
+            pr2bar_desktop::theme::send(&app, run_js);
             push(&app);
             if window(&app).is_some_and(|w| w.is_visible().unwrap_or(false)) {
                 run_js(&app, "app.opened()");
@@ -1605,37 +1606,11 @@ fn restart_into_update(app: &AppHandle) {
 
 // Issues
 
-/// The Claude apps whose links open here.
-#[cfg(target_os = "linux")]
-fn installed_claude_apps() -> Vec<ClaudeApp> {
-    ClaudeApp::ALL
-        .into_iter()
-        .filter(|a| match a.scheme() {
-            Some(scheme) => gio::AppInfo::default_for_uri_scheme(scheme).is_some(),
-            None => find_program("copilot").is_some(),
-        })
-        .collect()
-}
-
-/// A program on the PATH, or in ~/.local/bin and Homebrew's folders, which an app started from the menu or the Dock
-/// may not have on its PATH.
-fn find_program(name: &str) -> Option<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    dirs.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
-    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
-}
-
-/// The system's own folder chooser: Finder's on macOS, Explorer's on Windows, and GTK's on Linux. It opens in the typed folder, else in ~/src or the home folder. The folder chosen starts
-/// the issue, as if typed.
+/// The system's own folder chooser: Finder's on macOS, Explorer's on Windows, and GTK's on Linux. It opens in the
+/// typed folder, else in ~/src or the home folder. The folder chosen starts the issue, as if typed.
 fn choose_folder(app: &AppHandle, key: String, chosen_app: Option<String>, typed: String) {
     use tauri_plugin_dialog::DialogExt;
-    let home = dirs::home_dir();
-    let start = claude::folder(&typed, home.as_deref())
-        .ok()
-        .map(std::path::PathBuf::from)
-        .or_else(|| home.as_ref().map(|h| h.join("src")).filter(|d| d.is_dir()))
-        .or(home);
+    let start = launch::chooser_start(&typed);
     let mut dialog = app.dialog().file().set_title("Folder with the code");
     if let Some(start) = start {
         dialog = dialog.set_directory(start);
@@ -1659,57 +1634,13 @@ fn choose_folder(app: &AppHandle, key: String, chosen_app: Option<String>, typed
     });
 }
 
-/// Opens Copilot CLI in Terminal, in the folder, with the prompt on the clipboard to paste. Terminal runs a command
-/// only as text for its shell: the folder and the program go in as AppleScript's `quoted form`, never as code.
-#[cfg(target_os = "macos")]
+/// Opens Copilot CLI in a terminal, in the folder, with the prompt on the clipboard to paste.
 fn start_copilot(app: &AppHandle, prompt: &str, folder: &str) {
-    let Some(copilot) = find_program("copilot") else { return toast(app, "Copilot CLI isn't installed here.", false) };
     let _ = app.clipboard().write_text(prompt);
-    let script = [
-        "on run argv",
-        "tell application \"Terminal\"",
-        "do script \"cd \" & quoted form of (item 1 of argv) & \" && exec \" & quoted form of (item 2 of argv)",
-        "activate",
-        "end tell",
-        "end run",
-    ];
-    let mut command = std::process::Command::new("osascript");
-    for line in script {
-        command.arg("-e").arg(line);
+    match launch::open_copilot(folder) {
+        Ok(()) => toast(app, "Copilot CLI is opening. The prompt is copied: paste it there, read it, then press Enter.", false),
+        Err(problem) => toast(app, &problem, false),
     }
-    match command.arg(folder).arg(copilot).spawn() {
-        Ok(_) => toast(app, "Copilot CLI is opening. The prompt is copied: paste it there, read it, then press Enter.", false),
-        Err(e) => toast(app, &format!("Couldn't open Terminal: {e}"), false),
-    }
-}
-
-/// Opens Copilot CLI in a terminal, in the folder, with the prompt on the clipboard to paste: Copilot would run a
-/// prompt given at its start right away, and the issue's title is written by others, so the user sends it.
-#[cfg(target_os = "linux")]
-fn start_copilot(app: &AppHandle, prompt: &str, folder: &str) {
-    let Some(copilot) = find_program("copilot") else { return toast(app, "Copilot CLI isn't installed here.", false) };
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let Some((terminal, args)) = claude::terminal_command(&desktop, |t| find_program(t).is_some(), folder) else {
-        return toast(app, "No terminal was found to open Copilot CLI in.", false);
-    };
-    let _ = app.clipboard().write_text(prompt);
-    match std::process::Command::new(terminal).args(args).arg(copilot).current_dir(folder).spawn() {
-        Ok(_) => toast(app, "Copilot CLI is opening. The prompt is copied: paste it there, read it, then press Enter.", false),
-        Err(e) => toast(app, &format!("Couldn't open {terminal}: {e}"), false),
-    }
-}
-
-/// Not looked up here: the system says so itself if nothing opens the link.
-/// On macOS the links are left to the system, and Copilot CLI is offered when it is installed. Not yet on Windows.
-#[cfg(not(target_os = "linux"))]
-fn installed_claude_apps() -> Vec<ClaudeApp> {
-    ClaudeApp::ALL.into_iter().filter(|a| a.scheme().is_some() || (cfg!(target_os = "macos") && find_program("copilot").is_some())).collect()
-}
-
-/// The folders Claude Code and the Claude desktop app were used in, the most recent first.
-fn known_claude_folders() -> Vec<claude::KnownFolder> {
-    let Some(home) = dirs::home_dir() else { return vec![] };
-    claude::known_folders(&home, dirs::config_dir().map(|c| c.join("Claude")).as_deref())
 }
 
 /// The folder question for an issue, filled with `text`, offering it and the folders Claude was used in.
@@ -1771,7 +1702,6 @@ fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>, chosen: Option<
     run_js(app, "app.folderDone()");
     push(app);
     hide(app);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if target == ClaudeApp::Copilot {
         return start_copilot(app, &claude::prompt(&issue), folder.as_deref().unwrap_or("."));
     }

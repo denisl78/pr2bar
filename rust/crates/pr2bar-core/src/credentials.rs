@@ -2,8 +2,8 @@
 //! the Keychain on macOS, the Credential Manager on Windows. Never in the list's folder.
 //! Which servers have one is kept next to the list, since a keyring can't be listed.
 
-use pr2bar_core::Service;
-use pr2bar_core::client::Credential;
+use crate::Service;
+use crate::client::Credential;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;

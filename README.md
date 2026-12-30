@@ -279,9 +279,9 @@ add, group and remove pull requests by itself as it works.
 - With more than about 6 open pull requests on Bitbucket, or 30 on GitHub, checks slow down a little to stay well inside
   the hourly request limits. If one service's limit is reached, the others carry on.
 
-`rust/crates/pr2bar-core` is the logic and MCP server, `rust/crates/pr2bar` the tray app, and
-`rust/crates/pr2bar/ui/popover.html` the interface. In `rust`, `cargo test` runs the tests against a pretend Bitbucket,
-GitHub and GitLab. More in [rust/README.md](rust/README.md).
+`rust/crates/pr2bar-core` is the logic and MCP server, `rust/crates/pr2bar-desktop` what the desktop apps share,
+`rust/crates/pr2bar` the tray app, and `rust/crates/pr2bar/ui/popover.html` the interface. In `rust`, `cargo test` runs
+the tests against a pretend Bitbucket, GitHub and GitLab. More in [rust/README.md](rust/README.md).
 
 ## Not affiliated
 

@@ -1,0 +1,18 @@
+[package]
+name = "pr2bar-desktop"
+description = "What pr2bar's desktop apps share: the GTK theme, GNOME's dark style, and opening Claude and Copilot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pr2bar-core.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+tauri = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gdk = "0.19"
+gio = "0.22"
+gtk = "0.19"
