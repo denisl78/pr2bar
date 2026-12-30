@@ -48,6 +48,8 @@ pub fn run(store: Store) -> ExitCode {
     let views = views::load(&folder);
     let shared = Arc::new(Shared { store, credentials, client, folder, views: Mutex::new(views), page_ready: Mutex::new(false) });
     let result = tauri::Builder::default()
+        // One window: starting pr2bar-ui again, as pr2bar's menu does, comes here instead.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| started_again(app, &args)))
         .plugin(tauri_plugin_opener::init())
         .manage(shared)
         .register_asynchronous_uri_scheme_protocol("jirafile", |ctx, request, responder| {
@@ -77,6 +79,32 @@ pub fn run(store: Store) -> ExitCode {
             eprintln!("pr2bar-ui: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Whether another pr2bar-ui of this user runs (Linux; elsewhere it is taken as running, and the plugin decides).
+pub fn is_running() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let me = std::process::id();
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+            let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { return false };
+            pid != me && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| p.file_name().is_some_and(|n| n.to_string_lossy().trim_end_matches(" (deleted)") == "pr2bar-ui"))
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// Started again while running: `--minimize` minimizes the window, anything else brings it to the front.
+fn started_again(app: &AppHandle, args: &[String]) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    if args.iter().any(|a| a == "--minimize") {
+        let _ = w.minimize();
+    } else {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
     }
 }
 

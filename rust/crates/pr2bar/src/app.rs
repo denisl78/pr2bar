@@ -325,10 +325,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         crate::sni::create(app, icon.rgba(), icon.width(), true);
         let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
         let (left, check, settings, quit) = (app.clone(), app.clone(), app.clone(), app.clone());
+        let ui: Option<(Box<dyn Fn()>, Box<dyn Fn()>)> = launch::ui_installed().then(|| {
+            let (open, minimize) = (app.clone(), app.clone());
+            (Box::new(move || open_ui(&open)) as Box<dyn Fn()>, Box::new(move || minimize_ui(&minimize)) as Box<dyn Fn()>)
+        });
         crate::xtray::create(
             icon.rgba(),
             icon.width(),
             move || toggle(&left),
+            ui,
             move || refresh(&check, false),
             move || show_settings(&settings),
             move || quit.exit(0),
@@ -1632,6 +1637,20 @@ fn choose_folder(app: &AppHandle, key: String, chosen_app: Option<String>, typed
             }
         }
     });
+}
+
+/// Opens the Jira window, pr2bar-ui, or brings it to the front.
+pub(crate) fn open_ui(app: &AppHandle) {
+    if let Err(problem) = launch::run_ui(&[]) {
+        toast(app, &problem, false);
+    }
+}
+
+/// Minimizes pr2bar-ui, if it runs.
+pub(crate) fn minimize_ui(app: &AppHandle) {
+    if let Err(problem) = launch::run_ui(&["--minimize"]) {
+        toast(app, &problem, false);
+    }
 }
 
 /// Opens Copilot CLI in a terminal, in the folder, with the prompt on the clipboard to paste.

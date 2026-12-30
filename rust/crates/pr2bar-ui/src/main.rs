@@ -11,6 +11,10 @@ fn main() -> ExitCode {
         println!("pr2bar-ui {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    // Nothing to minimize when it isn't running.
+    if std::env::args().any(|a| a == "--minimize") && !app::is_running() {
+        return ExitCode::SUCCESS;
+    }
     let store = match Store::open_default() {
         Ok(store) => store,
         Err(e) => {
