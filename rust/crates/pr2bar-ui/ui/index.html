@@ -125,6 +125,14 @@ tbody tr:hover { background: var(--hover); cursor: pointer; }
 #switcher .item { display: flex; gap: 10px; padding: 7px 14px; align-items: baseline; }
 #switcher .item.on, #switcher .item:hover { background: var(--hover); }
 #switcher .item .key { color: var(--second); min-width: 90px; font-size: 12px; }
+.menu { position: fixed; z-index: 10; min-width: 220px; padding: 4px; background: var(--field); border-radius: 8px; box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgba(0,0,0,.18); }
+.menu button { display: block; width: 100%; text-align: left; padding: 6px 10px; border-radius: 5px; }
+.menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+.ask { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0 0 14px; max-width: 640px; }
+.ask label span { display: block; color: var(--second); margin-bottom: 6px; }
+.ask select, .ask input { margin-bottom: 6px; }
+.ask .btns { display: flex; gap: 6px; }
 #toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--field); padding: 6px 12px; border-radius: 6px; }
 #toast[hidden] { display: none; }
 </style>
@@ -353,12 +361,14 @@ function issuePage(key) {
   const sorted = d.comments || [];
   return h("div", { class: "issue" },
     h("div", { class: "bar" }, h("span", { class: "key" }, [d.project, d.key].filter(Boolean).join(" · ")), h("span", { class: "grow" }),
+      model.claude?.app && startButton(key),
       h("button", { class: "btn", onclick: () => { delete issueData[key]; openIssue(key); } }, "Refresh"),
       h("button", { class: "btn", onclick: () => send("openInJira", { key }) }, "Open in Jira")),
+    folderAsk?.key === key && folderForm(),
     h("h2", {}, d.summary || key),
     h("div", { class: "meta" }, lozenge(d.status, d.category), d.type && h("span", {}, d.type), d.priority && h("span", {}, d.priority),
       h("span", {}, "Assignee: ", d.assignee || "nobody"), d.reporter && h("span", {}, "Reporter: ", d.reporter),
-      h("span", { title: when(d.updated) }, "Updated ", ago(d.updated)), d.moves?.length && h("span", { title: "Changing status comes in the next version" }, "Can move to: ", d.moves.join(", "))),
+      h("span", { title: when(d.updated) }, "Updated ", ago(d.updated)), d.moves?.length > 0 && h("span", { title: "Changing status comes in the next version" }, "Can move to: ", d.moves.join(", "))),
     d.parent && h("div", { class: "rel" }, h("span", { class: "kind" }, "Part of"), h("button", { class: "link", onclick: () => openIssue(d.parent.key) }, d.parent.key), h("span", {}, d.parent.summary || "")),
     section("Description", d.description ? doc(d.description) : h("p", { class: "muted" }, "No description.")),
     d.files?.length > 0 && section(`Files · ${d.files.length}`, h("div", { class: "files" }, d.files.map(f => h("div", { class: "file", title: f.name },
@@ -373,6 +383,48 @@ function issuePage(key) {
     d.history?.length > 0 && section("History", h("details", {}, h("summary", { class: "muted" }, `${d.history.length} changes, newest first`),
       d.history.map(e => h("div", { class: "hist" }, h("b", {}, e.who || "Someone"), " ", h("span", { class: "muted", title: when(e.at) }, ago(e.at)), ": ",
         e.changes.map(c => `${c.field}: ${c.from ?? "—"} → ${c.to ?? "—"}`).join("; "))))));
+}
+
+// Start in…: Claude Code, the Claude desktop app or Copilot CLI, as in pr2bar's Issues tab. "Other folder…" asks for
+// the folder again, also when one is remembered or found by its repository.
+let folderAsk = null;          // the issue whose project needs a folder: { key, project, text, problem, choices, app }
+let closeMenu = () => {};
+function startButton(key) {
+  const c = model.claude, apps = [c.app, ...c.apps.filter(a => a.id !== c.app.id)];
+  const go = a => send("startClaude", { key, app: a.id });
+  const folderApp = apps.find(a => a.id !== "desktopChat");
+  const other = folderApp && (() => send("changeFolder", { key, app: folderApp.id }));
+  return h("button", { class: "btn go", "aria-haspopup": "menu", title: "Start a new session about this issue", onclick: e => startMenu(e.currentTarget, apps, go, other) }, "Start in…");
+}
+function startMenu(anchor, apps, go, other) {
+  closeMenu();
+  const item = (label, run) => h("button", { role: "menuitem", onclick: () => { closeMenu(); run(); } }, label);
+  const menu = h("div", { class: "menu", role: "menu" }, apps.map(a => item(a.name, () => go(a))), other && h("hr"), other && item("Other folder…", other));
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect(), m = menu.getBoundingClientRect();
+  menu.style.left = Math.max(6, Math.min(r.left, innerWidth - m.width - 6)) + "px";
+  menu.style.top = (r.bottom + m.height + 6 > innerHeight ? Math.max(6, r.top - m.height - 2) : r.bottom + 2) + "px";
+  const away = e => { if (!menu.contains(e.target)) closeMenu(); };
+  setTimeout(() => document.addEventListener("mousedown", away));
+  closeMenu = () => { menu.remove(); document.removeEventListener("mousedown", away); closeMenu = () => {}; };
+  menu.querySelector("button").focus({ focusVisible: false });
+}
+function folderForm() {
+  const a = folderAsk, close = () => { folderAsk = null; render(); }, start = () => send("startClaude", { key: a.key, folder: a.text, app: a.app });
+  const choices = a.choices || [], typing = !choices.length || !!a.other || (!!a.text && !choices.includes(a.text));
+  const home = p => p.replace(/^\/home\/[^/]+/, "~");
+  return h("form", { class: "ask", "aria-label": "Folder to start in", onsubmit: e => { e.preventDefault(); start(); } },
+    h("label", {}, h("span", {}, `Folder with the code of ${a.project}. pr2bar-ui remembers it.`),
+      choices.length > 0 && h("select", { class: "in", id: typing ? null : "folder", onchange: e => { if (e.target.value === "-") return; a.other = e.target.value === ""; a.text = e.target.value; render(); $("folder")?.focus(); } },
+        !a.text && !a.other && h("option", { value: "-", selected: true }, "Choose a folder"),
+        choices.map(c => h("option", { value: c, selected: c === a.text && !a.other, title: c }, home(c))),
+        h("option", { value: "", selected: typing && !!(a.other || a.text) }, "Other folder…")),
+      typing && h("input", { class: "in", id: "folder", value: a.text, placeholder: "~/src/shop", spellcheck: "false", autocomplete: "off", oninput: e => a.text = e.target.value,
+        onkeydown: e => { if (e.key === "Escape") { e.stopPropagation(); close(); } } })),
+    a.problem && h("div", { class: "problem", role: "alert" }, a.problem),
+    h("div", { class: "btns" }, h("button", { class: "btn go", type: "submit", disabled: !typing && !a.text }, "Start"),
+      h("button", { class: "btn", type: "button", title: "Choose the folder in a file window", onclick: () => send("chooseFolder", { key: a.key, app: a.app, text: a.text || "" }) }, "Browse…"),
+      h("button", { class: "btn", type: "button", onclick: close }, "Cancel")));
 }
 
 // The switcher: Ctrl+K, a key or words.
@@ -429,11 +481,18 @@ const app = {
     $("preview")?.replaceChildren(previewBlock(editing.preview));
   },
   viewsSaved(list, problem) { model.views = list; if (problem) toast(`The views weren't saved: ${problem}`); render(); },
-  issueLoaded({ key, result }) { loading.delete(key); issueData[key] = result; render(); },
+  issueLoaded({ key, result }) { loading.delete(key); issueData[key] = result; if (document.activeElement?.id !== "folder") render(); },
   moreComments({ key, comments, problem }) {
     if (problem) return toast(problem);
     if (issueData[key]) { issueData[key].comments = [...issueData[key].comments, ...comments]; render(); }
   },
+  askFolder(key, project, text, problem, choices, app) {
+    folderAsk = { key, project, text, problem, choices, app };
+    render();
+    $("folder")?.focus();
+  },
+  folderDone(claude) { folderAsk = null; if (claude) model.claude = claude; render(); },
+  toast(text) { toast(text); },
   found({ text, result }) { if (text !== $("find").value) return; foundList = result.issues || []; foundOn = 0; renderFound(); },
 };
 window.app = app;

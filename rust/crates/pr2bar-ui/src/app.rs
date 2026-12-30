@@ -7,12 +7,18 @@
 use pr2bar_core::client::Client;
 use pr2bar_core::credentials::Credentials;
 use pr2bar_core::views::{self, View};
+use pr2bar_core::claude::{self, ClaudeApp};
+use pr2bar_core::issues::Issue;
 use pr2bar_core::{Store, adf, issues, jira};
+use pr2bar_desktop::launch;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_clipboard_manager::ClipboardExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 
 struct Shared {
@@ -23,6 +29,41 @@ struct Shared {
     folder: PathBuf,
     views: Mutex<Vec<View>>,
     page_ready: Mutex<bool>,
+    /// Where Start in… opens, and the folder chosen for each project.
+    claude: Mutex<ClaudePrefs>,
+    /// The issues opened, for Start in…
+    issues: Mutex<HashMap<String, Issue>>,
+}
+
+/// pr2bar-ui's own Start in… choices, in `ui/claude.json`. pr2bar keeps its own in its settings, and rewrites them
+/// whole, so they aren't written here; a folder chosen there is used here when none was chosen here.
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ClaudePrefs {
+    app: String,
+    folders: BTreeMap<String, String>,
+}
+
+impl ClaudePrefs {
+    fn load(folder: &std::path::Path) -> ClaudePrefs {
+        std::fs::read(folder.join("claude.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    }
+    fn save(&self, folder: &std::path::Path) {
+        if std::fs::create_dir_all(folder).is_ok() {
+            if let Ok(data) = serde_json::to_vec_pretty(self) {
+                let _ = std::fs::write(folder.join("claude.json"), data);
+            }
+        }
+    }
+}
+
+/// The folder remembered for a project: chosen here, else in pr2bar.
+fn remembered_folder(s: &Shared, project: &str) -> Option<String> {
+    if let Some(f) = s.claude.lock().unwrap().folders.get(project) {
+        return Some(f.clone());
+    }
+    let prefs: Value = std::fs::read(s.store.directory.join("preferences.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or(Value::Null);
+    prefs["claudeFolders"][project].as_str().map(str::to_string)
 }
 
 fn shared(app: &AppHandle) -> Arc<Shared> {
@@ -46,11 +87,14 @@ pub fn run(store: Store) -> ExitCode {
     let client = Client::new(Arc::new(move |host: &str| lookup.get(host)));
     let folder = views::folder(&store.directory);
     let views = views::load(&folder);
-    let shared = Arc::new(Shared { store, credentials, client, folder, views: Mutex::new(views), page_ready: Mutex::new(false) });
+    let claude = ClaudePrefs::load(&folder);
+    let shared = Arc::new(Shared { store, credentials, client, folder, views: Mutex::new(views), page_ready: Mutex::new(false), claude: Mutex::new(claude), issues: Mutex::default() });
     let result = tauri::Builder::default()
         // One window: starting pr2bar-ui again, as pr2bar's menu does, comes here instead.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| started_again(app, &args)))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(shared)
         .register_asynchronous_uri_scheme_protocol("jirafile", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -205,6 +249,16 @@ fn message(app: AppHandle, body: Value) {
                 let _ = app.opener().open_url(format!("https://{site}/browse/{key}"), None::<&str>);
             }
         }
+        "startClaude" => {
+            let (key, typed, chosen) = (text("key"), body["folder"].as_str().map(str::to_string), body["app"].as_str().map(str::to_string));
+            let app = app.clone();
+            std::thread::spawn(move || start_claude(&app, &key, typed.as_deref(), chosen.as_deref()));
+        }
+        "changeFolder" => {
+            let (key, chosen) = (text("key"), body["app"].as_str().map(str::to_string));
+            change_folder(&app, &key, chosen.as_deref());
+        }
+        "chooseFolder" => choose_folder(&app, text("key"), body["app"].as_str().map(str::to_string), text("text")),
         "openLink" => {
             let url = text("url");
             if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
@@ -215,11 +269,103 @@ fn message(app: AppHandle, body: Value) {
     }
 }
 
+// Start in…: Claude Code, the Claude desktop app or Copilot CLI, in the folder of the issue's code, as pr2bar's
+// Issues tab does.
+
+/// The apps Start in… offers, the one used last first.
+fn claude_model(s: &Shared) -> Value {
+    let apps = launch::installed_claude_apps();
+    let chosen = ClaudeApp::choose(&s.claude.lock().unwrap().app, &apps);
+    json!({"app": chosen.map(|a| json!({"id": a.id(), "name": a.name()})), "apps": apps.iter().map(|a| json!({"id": a.id(), "name": a.name()})).collect::<Vec<_>>()})
+}
+
+/// The folder question for an issue, filled with `text`, offering it and the folders Claude was used in.
+fn ask_folder(app: &AppHandle, key: &str, issue: &Issue, target: ClaudeApp, text: &str, problem: Option<String>, known: &[claude::KnownFolder]) {
+    let choices = claude::choices(text, known);
+    run_js(app, &format!("app.askFolder({}, {}, {}, {}, {}, {})", js(key), js(claude::project_label(issue)), js(text), js(problem), js(choices), js(target.id())));
+}
+
+/// Opens a new session about an issue. The folder: the one picked, else the one remembered for its project, else
+/// the one whose git origin is its repository; without any, the page asks, and the answer is remembered.
+fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>, chosen: Option<&str>) {
+    let s = shared(app);
+    let Some(issue) = s.issues.lock().unwrap().get(key).cloned() else { return };
+    let last = s.claude.lock().unwrap().app.clone();
+    let Some(target) = ClaudeApp::choose(chosen.unwrap_or(&last), &launch::installed_claude_apps()) else {
+        return run_js(app, "app.toast('Neither Claude nor Copilot CLI is installed here.')");
+    };
+    if last != target.id() {
+        let mut c = s.claude.lock().unwrap();
+        c.app = target.id().into();
+        c.save(&s.folder);
+    }
+    let mut folder = None;
+    if target.needs_folder() {
+        let project = claude::folder_key(&issue);
+        let remembered = remembered_folder(&s, &project);
+        let known = launch::known_claude_folders();
+        let Some(text) = typed.map(str::to_string).or(remembered.clone()).or_else(|| claude::folder_for(&issue, &known)) else {
+            return ask_folder(app, key, &issue, target, "", None, &known);
+        };
+        match claude::folder(&text, dirs::home_dir().as_deref()) {
+            Ok(path) => {
+                if typed.is_some() && remembered.as_ref() != Some(&path) {
+                    let mut c = s.claude.lock().unwrap();
+                    c.folders.insert(project, path.clone());
+                    c.save(&s.folder);
+                }
+                folder = Some(path);
+            }
+            Err(problem) => return ask_folder(app, key, &issue, target, &text, Some(problem), &known),
+        }
+    }
+    run_js(app, &format!("app.folderDone({})", js(claude_model(&s))));
+    let prompt = claude::prompt(&issue);
+    if target == ClaudeApp::Copilot {
+        let _ = app.clipboard().write_text(prompt);
+        let said = match launch::open_copilot(folder.as_deref().unwrap_or(".")) {
+            Ok(()) => "Copilot CLI is opening. The prompt is copied: paste it there, read it, then press Enter.".to_string(),
+            Err(problem) => problem,
+        };
+        return run_js(app, &format!("app.toast({})", js(said)));
+    }
+    let _ = app.opener().open_url(target.link(&prompt, folder.as_deref()), None::<&str>);
+}
+
+/// "Other folder…": the folder question, also when a folder is remembered or found, filled with the one in use.
+fn change_folder(app: &AppHandle, key: &str, chosen: Option<&str>) {
+    let s = shared(app);
+    let Some(issue) = s.issues.lock().unwrap().get(key).cloned() else { return };
+    let last = s.claude.lock().unwrap().app.clone();
+    let Some(target) = ClaudeApp::choose(chosen.unwrap_or(&last), &launch::installed_claude_apps()).filter(|t| t.needs_folder()) else { return };
+    let known = launch::known_claude_folders();
+    let now = remembered_folder(&s, &claude::folder_key(&issue)).or_else(|| claude::folder_for(&issue, &known)).unwrap_or_default();
+    ask_folder(app, key, &issue, target, &now, None, &known);
+}
+
+/// The system's folder chooser, for "Browse…". The folder chosen starts the issue, as if typed.
+fn choose_folder(app: &AppHandle, key: String, chosen: Option<String>, typed: String) {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app.dialog().file().set_title("Folder with the code");
+    if let Some(start) = launch::chooser_start(&typed) {
+        dialog = dialog.set_directory(start);
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    let done = app.clone();
+    dialog.pick_folder(move |picked| {
+        if let Some(path) = picked.and_then(|p| p.into_path().ok()) {
+            start_claude(&done, &key, Some(&path.to_string_lossy()), chosen.as_deref());
+        }
+    });
+}
+
 /// What the page needs at the start: the site, the views, and whether Jira is connected.
 fn start(app: &AppHandle) {
     let s = shared(app);
     let views = s.views.lock().unwrap().clone();
-    let model = json!({"site": site(&s), "views": views, "fields": columns_offered()});
+    let model = json!({"site": site(&s), "views": views, "fields": columns_offered(), "claude": claude_model(&s)});
     run_js(app, &format!("app.start({})", js(model)));
 }
 
@@ -383,6 +529,9 @@ fn load_issue(s: &Shared, key: &str) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+    let project_name = f["project"]["name"].as_str().or(f["project"]["key"].as_str()).unwrap_or("");
+    let known = Issue::jira(&site, key, f["summary"].as_str().unwrap_or(key), project_name, f["status"]["name"].as_str());
+    s.issues.lock().unwrap().insert(key.to_string(), known);
     json!({
         "key": issue["key"], "url": format!("https://{site}/browse/{key}"), "summary": f["summary"],
         "status": f["status"]["name"], "category": f["status"]["statusCategory"]["key"],
