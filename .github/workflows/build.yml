@@ -184,8 +184,6 @@ jobs:
     concurrency: linux-repo
     permissions:
       contents: read
-      pages: write
-      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -211,4 +209,28 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+
+  linux-pages:
+    # A job of its own, as in GitHub's examples: right after the upload, in the same job, the artifact list may not show
+    # it yet, and the deploy then fails with "No artifacts named github-pages".
+    needs: linux-repo
+    if: ${{ !cancelled() && needs.linux-repo.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: github-pages
+    concurrency: linux-pages
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Wait for the upload to be listed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 24); do
+            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "github-pages")] | length')
+            [ "$found" -ge 1 ] && exit 0
+            sleep 5
+          done
+          echo "The github-pages upload isn't listed after 2 minutes; deploying anyway"
       - uses: actions/deploy-pages@v5
