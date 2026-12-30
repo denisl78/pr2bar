@@ -1367,6 +1367,60 @@ fn build_links() {
     assert_eq!(runs(key), [one("Pipeline #88", "pending", Some("https://gitlab.com/acme/web/-/pipelines/88"))]);
 }
 
+/// Jira for pr2bar-ui: search page by page, one issue, changes sent once in the shape Jira wants, and its reasons.
+#[test]
+fn jira_for_the_window() {
+    let mock = Mock::start();
+    let client = Client::with(Arc::new(|_: &str| Some(Credential { email: String::new(), token: "dc".into() })), Some(mock.base.clone()), Duration::ZERO);
+    let site = "acme.atlassian.net";
+    let search = "POST /rest/api/3/search/jql";
+    mock.set(json!({search: {"_code": 200, "_body": {"issues": [{"key": "WEB-1"}], "nextPageToken": "p2", "isLast": false}}}));
+    let first = client.jira_search(site, "project = WEB", &["summary"], None).unwrap();
+    assert_eq!((first.issues.len(), first.next.as_deref()), (1, Some("p2")));
+    mock.set(json!({search: {"_code": 200, "_body": {"issues": [{"key": "WEB-2"}], "nextPageToken": "p3", "isLast": true}}}));
+    let last = client.jira_search(site, "project = WEB", &["summary"], first.next.as_deref()).unwrap();
+    assert_eq!(last.next, None, "the last page");
+    let sent: Value = serde_json::from_str(mock.merges().last().unwrap()[1].as_str().unwrap()).unwrap();
+    assert_eq!(sent, json!({"jql": "project = WEB", "fields": ["summary"], "maxResults": 50, "nextPageToken": "p2"}));
+
+    mock.set(json!({"/rest/api/3/issue/WEB-7": {"key": "WEB-7", "fields": {"summary": "Fix login"}, "names": {"summary": "Summary"}}}));
+    assert_eq!(client.jira_issue(site, "WEB-7").unwrap()["fields"]["summary"], "Fix login");
+    assert!(w_query(&mock, "/rest/api/3/issue/WEB-7").contains("expand=names,editmeta,transitions,transitions.fields,changelog"));
+    assert_eq!(client.jira_issue(site, "WEB-7/../x"), Err(ServiceError::NotFound), "only keys reach a path");
+
+    mock.set(json!({"POST /rest/api/3/issue/WEB-7": {"_code": 204}}));
+    client.jira_edit(site, "WEB-7", &json!({"summary": "Fix the login"})).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(mock.merges().last().unwrap()[1].as_str().unwrap()).unwrap(), json!({"fields": {"summary": "Fix the login"}}));
+    mock.set(json!({"POST /rest/api/3/issue/WEB-7": {"_code": 400, "_body": {"errorMessages": [], "errors": {"summary": "You must specify a summary"}}}}));
+    assert_eq!(client.jira_edit(site, "WEB-7", &json!({"summary": ""})).unwrap_err().message(pr2bar_core::Service::Github), "summary: You must specify a summary", "Jira's own reason");
+    let sends = mock.merges().len();
+
+    mock.set(json!({"POST /rest/api/3/issue/WEB-7/transitions": {"_code": 204}}));
+    client.jira_transition(site, "WEB-7", "31", &json!({"resolution": {"name": "Fixed"}})).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(mock.merges().last().unwrap()[1].as_str().unwrap()).unwrap(), json!({"transition": {"id": "31"}, "fields": {"resolution": {"name": "Fixed"}}}));
+    assert_eq!(client.jira_transition(site, "WEB-7", "31 OR x", &json!({})), Err(ServiceError::NotFound));
+    assert_eq!(mock.merges().len(), sends + 1, "each change sent once, nothing for a bad id");
+
+    let body = pr2bar_core::adf::from_markdown("Done in **2.6**");
+    mock.set(json!({"POST /rest/api/3/issue/WEB-7/comment": {"_code": 201, "_body": {"id": "100"}}, "POST /rest/api/3/issue/WEB-7/comment/100": {"_code": 200, "_body": {"id": "100"}}}));
+    assert_eq!(client.jira_add_comment(site, "WEB-7", &body).unwrap()["id"], "100");
+    client.jira_edit_comment(site, "WEB-7", "100", &body).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(mock.merges().last().unwrap()[1].as_str().unwrap()).unwrap()["body"]["content"][0]["content"][1]["marks"][0]["type"], "strong");
+
+    // A file: Jira redirects to the media server with a signed link, which is followed without the token.
+    mock.set(json!({"/rest/api/3/attachment/content/42": {"_code": 302, "_headers": {"Location": format!("{}/media/42?token=signed", mock.base)}}, "/media/42": {"picture": true}}));
+    let file = client.jira_file(site, "42", false).unwrap();
+    assert_eq!((file.mime.as_str(), file.bytes.as_slice()), ("application/octet-stream", br#"{"picture": true}"#.as_slice()), "no type given: bytes as they are");
+    assert_eq!(mock.dump()["media auth"], Value::Null, "no token to the media server");
+    mock.set(json!({"/rest/api/3/attachment/content/43": {"_code": 302, "_headers": {"Location": "https://evil.example/steal"}}}));
+    assert_eq!(client.jira_file(site, "43", false), Err(ServiceError::BadAnswer), "nowhere else");
+}
+
+/// What the pretend server was asked after the path.
+fn w_query(mock: &Mock, path: &str) -> String {
+    mock.dump()[format!("query {path}")].as_str().unwrap_or("").to_string()
+}
+
 /// Bringing a branch up to date, on the services that can do it.
 #[test]
 fn updating() {
