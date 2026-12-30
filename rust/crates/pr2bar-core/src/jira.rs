@@ -244,6 +244,47 @@ mod tests {
         }
     }
 
+    /// Against the user's own Jira, read only, with pr2bar's saved connection. Prints counts and keys, never the token
+    /// or what issues say: `cargo test -p pr2bar-core jira::tests::live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live() {
+        let folder = dirs::data_dir().unwrap().join("pr2bar");
+        let credentials = crate::credentials::Credentials::load(folder.clone());
+        let lookup = credentials.clone();
+        let client = Client::new(std::sync::Arc::new(move |host: &str| lookup.get(host)));
+        let site = credentials.jira_sites().into_iter().next().expect("a Jira site connected in pr2bar");
+        println!("site: {site}");
+        let me = client.jira_myself(&site).unwrap();
+        println!("token works: {}", me["accountId"].as_str().is_some());
+        let views = crate::views::load(&crate::views::folder(&folder));
+        let jql = crate::views::jql(&views[0]);
+        println!("view {:?}: {jql}", views[0].name);
+        assert_eq!(client.jira_check_jql(&site, &jql).unwrap(), None, "Jira accepts the view's JQL");
+        let page = client.jira_search(&site, &jql, &["summary", "status", "updated"], None).unwrap();
+        let hidden = crate::issues::statuses(crate::issues::HIDDEN_STATUSES);
+        let kept: Vec<&Value> = page.issues.iter().filter(|i| crate::views::keep(&views[0], i, &hidden)).collect();
+        println!("{} found, {} kept after leaving finished statuses out", page.issues.len(), kept.len());
+        let keys: Vec<&str> = kept.iter().filter_map(|i| i["key"].as_str()).collect();
+        println!("{} issues on the first page, more: {}: {:?}", keys.len(), page.next.is_some(), &keys[..keys.len().min(8)]);
+        let Some(key) = keys.first() else { return };
+        let issue = client.jira_issue(&site, key).unwrap();
+        let fields = issue["fields"].as_object().map_or(0, |f| f.len());
+        let editable = issue["editmeta"]["fields"].as_object().map_or(0, |f| f.len());
+        let moves: Vec<&str> = issue["transitions"].as_array().map(|t| t.iter().filter_map(|t| t["name"].as_str()).collect()).unwrap_or_default();
+        println!("{key}: {fields} fields, {editable} can be changed, can move to {moves:?}");
+        let description = &issue["fields"]["description"];
+        if description.is_object() {
+            match crate::adf::to_markdown(description) {
+                Ok(md) => println!("description: editable as Markdown, {} characters", md.len()),
+                Err(why) => println!("description: read-only, it has {}", why.0),
+            }
+            println!("description as HTML: {} characters", crate::adf::to_html(description, &|_| None).len());
+        }
+        let comments = client.jira_comments(&site, key, 0, true).unwrap();
+        println!("comments: {} in all", comments["total"].as_u64().unwrap_or(0));
+    }
+
     #[test]
     fn problems() {
         let answer = json!({"errorMessages": ["Issue does not exist"], "errors": {"summary": "You must specify a summary"}});

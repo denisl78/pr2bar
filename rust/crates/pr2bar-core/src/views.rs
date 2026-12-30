@@ -103,22 +103,35 @@ pub fn rule_jql(rule: &Rule) -> Option<String> {
     }
 }
 
-/// The view's JQL: written by hand, or made from its rules, then finished issues left out unless a rule asks for
-/// them, and the most recently changed first unless it says otherwise.
-pub fn jql(view: &View, hidden_statuses: &[String]) -> String {
+/// Whether a view made of rules leaves finished issues out: unless a rule asks about done ones.
+pub fn hides_done(view: &View) -> bool {
+    view.jql.trim().is_empty() && !view.rules.iter().any(|r| r.field == "status" && r.values.iter().any(|v| v == "done"))
+}
+
+/// The view's JQL: written by hand, or made from its rules, with finished issues left out unless a rule asks for
+/// them, and the most recently changed first.
+///
+/// The statuses that mean finished without Jira saying so (Completed, Won't Do…) aren't in it: Jira refuses a whole
+/// query that names a status its site doesn't have. `keep` leaves them out of what comes back.
+pub fn jql(view: &View) -> String {
     if !view.jql.trim().is_empty() {
         return view.jql.trim().to_string();
     }
     let mut parts: Vec<String> = view.rules.iter().filter_map(rule_jql).collect();
-    let asks_about_done = view.rules.iter().any(|r| r.field == "status" && r.values.iter().any(|v| v == "done"));
-    if !asks_about_done {
+    if hides_done(view) {
         parts.push("statusCategory != Done".into());
-        let hidden: Vec<String> = hidden_statuses.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        if !hidden.is_empty() {
-            parts.push(format!("status not in ({})", list(&hidden)));
-        }
+    }
+    if parts.is_empty() {
+        return "ORDER BY updated DESC".into();
     }
     format!("{} ORDER BY updated DESC", parts.join(" AND "))
+}
+
+/// Whether an issue from the view's search stays in it: one in a status the user counts as finished doesn't, when
+/// the view leaves finished ones out.
+pub fn keep(view: &View, issue: &serde_json::Value, hidden_statuses: &[String]) -> bool {
+    let status = issue["fields"]["status"]["name"].as_str().unwrap_or("");
+    !hides_done(view) || !hidden_statuses.iter().any(|h| h.trim().eq_ignore_ascii_case(status))
 }
 
 /// The two views to start with.
@@ -204,11 +217,17 @@ mod tests {
     fn views_leave_done_out_unless_asked() {
         let hidden = vec!["Completed".to_string(), "Won't Do".to_string()];
         let mine = &defaults()[0];
-        assert_eq!(jql(mine, &hidden), r#"assignee in (currentUser()) AND statusCategory != Done AND status not in ("Completed", "Won't Do") ORDER BY updated DESC"#);
+        assert_eq!(jql(mine), "assignee in (currentUser()) AND statusCategory != Done ORDER BY updated DESC", "no status names: a site may not have them");
+        let issue = |status: &str| serde_json::json!({"fields": {"status": {"name": status}}});
+        assert!(keep(mine, &issue("In Progress"), &hidden));
+        assert!(!keep(mine, &issue("completed"), &hidden), "finished without Jira saying so");
         let finished = View { rules: vec![rule("status", "is", &["done"])], ..mine.clone() };
-        assert_eq!(jql(&finished, &hidden), "statusCategory = Done ORDER BY updated DESC");
+        assert_eq!(jql(&finished), "statusCategory = Done ORDER BY updated DESC");
+        assert!(keep(&finished, &issue("Completed"), &hidden), "asked for finished ones");
         let by_hand = View { jql: " project = WEB ORDER BY rank ".into(), ..mine.clone() };
-        assert_eq!(jql(&by_hand, &hidden), "project = WEB ORDER BY rank", "written by hand: as it is");
+        assert_eq!(jql(&by_hand), "project = WEB ORDER BY rank", "written by hand: as it is");
+        assert!(keep(&by_hand, &issue("Completed"), &hidden), "and nothing left out");
+        assert_eq!(jql(&View { rules: vec![rule("status", "is", &["done"])], ..mine.clone() }.clone()), "statusCategory = Done ORDER BY updated DESC");
     }
 
     #[test]
