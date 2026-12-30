@@ -1616,10 +1616,12 @@ fn installed_claude_apps() -> Vec<ClaudeApp> {
         .collect()
 }
 
-/// A program on the PATH, or in ~/.local/bin, which an app started from the menu may not have on its PATH.
+/// A program on the PATH, or in ~/.local/bin and Homebrew's folders, which an app started from the menu or the Dock
+/// may not have on its PATH.
 fn find_program(name: &str) -> Option<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     dirs.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
@@ -1656,6 +1658,30 @@ fn choose_folder(app: &AppHandle, key: String, chosen_app: Option<String>, typed
     });
 }
 
+/// Opens Copilot CLI in Terminal, in the folder, with the prompt on the clipboard to paste. Terminal runs a command
+/// only as text for its shell: the folder and the program go in as AppleScript's `quoted form`, never as code.
+#[cfg(target_os = "macos")]
+fn start_copilot(app: &AppHandle, prompt: &str, folder: &str) {
+    let Some(copilot) = find_program("copilot") else { return toast(app, "Copilot CLI isn't installed here.", false) };
+    let _ = app.clipboard().write_text(prompt);
+    let script = [
+        "on run argv",
+        "tell application \"Terminal\"",
+        "do script \"cd \" & quoted form of (item 1 of argv) & \" && exec \" & quoted form of (item 2 of argv)",
+        "activate",
+        "end tell",
+        "end run",
+    ];
+    let mut command = std::process::Command::new("osascript");
+    for line in script {
+        command.arg("-e").arg(line);
+    }
+    match command.arg(folder).arg(copilot).spawn() {
+        Ok(_) => toast(app, "Copilot CLI is opening. The prompt is copied: paste it there, read it, then press Enter.", false),
+        Err(e) => toast(app, &format!("Couldn't open Terminal: {e}"), false),
+    }
+}
+
 /// Opens Copilot CLI in a terminal, in the folder, with the prompt on the clipboard to paste: Copilot would run a
 /// prompt given at its start right away, and the issue's title is written by others, so the user sends it.
 #[cfg(target_os = "linux")]
@@ -1673,9 +1699,10 @@ fn start_copilot(app: &AppHandle, prompt: &str, folder: &str) {
 }
 
 /// Not looked up here: the system says so itself if nothing opens the link.
+/// On macOS the links are left to the system, and Copilot CLI is offered when it is installed. Not yet on Windows.
 #[cfg(not(target_os = "linux"))]
 fn installed_claude_apps() -> Vec<ClaudeApp> {
-    ClaudeApp::ALL.into_iter().filter(|a| a.scheme().is_some()).collect()
+    ClaudeApp::ALL.into_iter().filter(|a| a.scheme().is_some() || (cfg!(target_os = "macos") && find_program("copilot").is_some())).collect()
 }
 
 /// The folders Claude Code and the Claude desktop app were used in, the most recent first.
@@ -1728,7 +1755,7 @@ fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>, chosen: Option<
     run_js(app, "app.folderDone()");
     push(app);
     hide(app);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if target == ClaudeApp::Copilot {
         return start_copilot(app, &claude::prompt(&issue), folder.as_deref().unwrap_or("."));
     }
