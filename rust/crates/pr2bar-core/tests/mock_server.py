@@ -41,6 +41,8 @@ class H(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p == "/evil": R["evil_auth"] = self.headers.get("Authorization"); return self.out(200, {"state": "OPEN"})
         if p == "/dump": return self.out(200, R)
+        # Atlassian's media server: a signed link, no token. Whether one came anyway is kept, to check it never does.
+        if p.startswith("/media/"): R["media auth"] = self.headers.get("Authorization"); return self.out(200, R.get(p, {}))
         want = "Bearer dc" if p.startswith("/rest/") else "Bearer gl" if p.startswith("/api/") else CLOUD
         if self.headers.get("Authorization") != want: return self.out(401, {})
         if "?" in self.path: R["query " + p] = self.path.split("?", 1)[1]

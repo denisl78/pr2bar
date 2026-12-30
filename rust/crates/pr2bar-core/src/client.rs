@@ -45,6 +45,8 @@ pub enum ServiceError {
     UpdateUnclear,
     DeclineRefused(String),
     DeclineUnclear,
+    /// The service refused a change, and says why.
+    Refused(String),
 }
 
 impl ServiceError {
@@ -78,6 +80,7 @@ impl ServiceError {
             Self::MergeUnclear => format!("{name} didn't confirm the merge. Check the pull request before trying again"),
             Self::DeclineRefused(reason) => format!("{name} didn't {} it: {reason}", service.decline_word().to_lowercase()),
             Self::DeclineUnclear => format!("{name} didn't confirm it. Check the pull request before trying again"),
+            Self::Refused(reason) => reason.clone(),
         }
     }
 }
