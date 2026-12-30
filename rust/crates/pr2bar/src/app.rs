@@ -1182,6 +1182,7 @@ fn message(app: AppHandle, body: Value) {
                 open_link(&app, &url);
             }
         }
+        "changeFolder" => change_folder(&app, &text("key"), body.get("app").and_then(Value::as_str)),
         "chooseFolder" => choose_folder(&app, text("key"), body.get("app").and_then(Value::as_str).map(str::to_string), text("text")),
         "startClaude" => start_claude(&app, &text("key"), body.get("folder").and_then(Value::as_str), body.get("app").and_then(Value::as_str)),
         "setClaudeApp" => {
@@ -1711,6 +1712,24 @@ fn known_claude_folders() -> Vec<claude::KnownFolder> {
     claude::known_folders(&home, dirs::config_dir().map(|c| c.join("Claude")).as_deref())
 }
 
+/// The folder question for an issue, filled with `text`, offering it and the folders Claude was used in.
+fn ask_folder(app: &AppHandle, key: &str, issue: &pr2bar_core::issues::Issue, target: ClaudeApp, text: &str, problem: Option<String>, known: &[claude::KnownFolder]) {
+    let choices = claude::choices(text, known);
+    run_js(app, &format!("app.askFolder({}, {}, {}, {}, {}, {})", js(key), js(claude::project_label(issue)), js(text), js(problem), js(choices), js(target.id())));
+}
+
+/// "Other folder…" in the Start in… menu: the folder question, even when a folder is remembered or found, filled with
+/// the one it would use now. The folder chosen there replaces the remembered one, and wins over a found one.
+fn change_folder(app: &AppHandle, key: &str, chosen: Option<&str>) {
+    let shared = shared(app);
+    let Some(issue) = discovery(&shared).saved.issues.iter().find(|i| i.key == key).cloned() else { return };
+    let p = prefs(&shared);
+    let Some(target) = ClaudeApp::choose(chosen.unwrap_or(&p.claude_app), &installed_claude_apps()).filter(|t| t.needs_folder()) else { return };
+    let known = known_claude_folders();
+    let now = p.claude_folders.get(&claude::folder_key(&issue)).cloned().or_else(|| claude::folder_for(&issue, &known)).unwrap_or_default();
+    ask_folder(app, key, &issue, target, &now, None, &known);
+}
+
 /// Opens a new Claude session about an issue, in `chosen` (from the button's menu) or else the last one used.
 /// The folder is the one the user picks, else the one remembered for its project, else the one whose git origin is the
 /// issue's repository. Without any, the page asks, offering the folders Claude was used in; the answer is remembered.
@@ -1731,10 +1750,7 @@ fn start_claude(app: &AppHandle, key: &str, typed: Option<&str>, chosen: Option<
         let project = claude::folder_key(&issue);
         let remembered = p.claude_folders.get(&project).cloned();
         let known = known_claude_folders();
-        let ask = |text: &str, problem: Option<String>| {
-            let choices: Vec<&str> = known.iter().take(15).map(|f| f.path.as_str()).collect();
-            run_js(app, &format!("app.askFolder({}, {}, {}, {}, {}, {})", js(key), js(claude::project_label(&issue)), js(text), js(problem), js(choices), js(target.id())));
-        };
+        let ask = |text: &str, problem: Option<String>| ask_folder(app, key, &issue, target, text, problem, &known);
         let Some(text) = typed.map(str::to_string).or(remembered.clone()).or_else(|| claude::folder_for(&issue, &known)) else {
             return ask("", None);
         };

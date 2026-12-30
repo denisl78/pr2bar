@@ -198,6 +198,17 @@ pub fn known_folders(home: &Path, desktop_config: Option<&Path>) -> Vec<KnownFol
     found
 }
 
+/// The folders to offer in the folder question: the one in use now first, then the known ones, at most 15 in all.
+pub fn choices(current: &str, known: &[KnownFolder]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    if !current.is_empty() {
+        out.push(current.to_string());
+    }
+    out.extend(known.iter().map(|f| f.path.clone()).filter(|p| p != current));
+    out.truncate(15);
+    out
+}
+
 /// The repository a folder's code comes from, as "host/owner/repo" in lower case, from the `origin` in its git
 /// config. The file is only read: git isn't run, so nothing in the folder's settings is carried out.
 pub fn origin_of(folder: &Path) -> Option<String> {
@@ -371,6 +382,15 @@ mod tests {
         assert_eq!(terminal_command("ubuntu:GNOME", only(&["gnome-terminal"]), "/w").map(|t| t.1), Some(vec!["--working-directory=/w".into(), "--".into()]));
         assert_eq!(terminal_command("KDE", only(&["xterm"]), "/w").map(|t| t.0), Some("xterm"), "else any there is");
         assert_eq!(terminal_command("KDE", only(&[]), "/w"), None);
+    }
+
+    #[test]
+    fn folders_offered() {
+        let known: Vec<KnownFolder> = (0..20).map(|i| KnownFolder { path: format!("/w/{i}"), used: 0.0 }).collect();
+        let offered = choices("/w/5", &known);
+        assert_eq!((offered.len(), offered[0].as_str(), offered[1].as_str()), (15, "/w/5", "/w/0"), "the one in use first, once");
+        assert_eq!(choices("/elsewhere", &known[..2]), ["/elsewhere", "/w/0", "/w/1"], "also one Claude wasn't used in");
+        assert_eq!(choices("", &known[..1]), ["/w/0"]);
     }
 
     #[test]

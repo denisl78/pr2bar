@@ -164,7 +164,8 @@ title and link. Nothing is sent until you press Enter there.
   prompt given at its start right away, and an issue's title is written by others.
 - **The folder:** a GitHub or GitLab issue starts in the folder whose git `origin` is its repository, among the folders
   Claude Code and the Claude desktop app were used in. Otherwise pr2bar asks, offering those folders, the most recent
-  first, and remembers the answer for that Jira project or repository. Settings lists these answers.
+  first, and remembers the answer for that Jira project or repository. Settings lists these answers. To use another
+  folder, pick **Other folder…** in the Start in… menu.
 - **The description isn't included.** For Claude to read the rest of a Jira issue, connect Jira to Claude too.
 
 ## Use

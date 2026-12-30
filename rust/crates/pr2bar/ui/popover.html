@@ -688,15 +688,17 @@ function issueRow(i) {
     folderAsk?.key === i.key && folderForm());
 }
 // Start in Claude Code, the Claude desktop app or Copilot CLI: a menu of those installed, the one used last first.
+// "Other folder…" asks for the folder again, also when one is remembered or found by its repository.
 function startButton(i) {
   const c = model.claude, apps = [c.app, ...c.apps.filter(a => a.id !== c.app.id)];
   const go = a => send("startClaude", { key: i.key, app: a.id });
-  if (apps.length === 1) return h("button", { class: "btn merge", title: `New session in ${c.app.name}`, onclick: () => go(c.app) }, `Start in ${c.app.name}`);
-  return h("button", { class: "btn merge", "aria-haspopup": "menu", title: "Start a new session about this issue", onclick: e => startMenu(e.currentTarget, apps, go) }, "Start in…");
+  const folderApp = apps.find(a => a.id !== "desktopChat"), other = folderApp && (() => send("changeFolder", { key: i.key, app: folderApp.id }));
+  return h("button", { class: "btn merge", "aria-haspopup": "menu", title: "Start a new session about this issue", onclick: e => startMenu(e.currentTarget, apps, go, other) }, "Start in…");
 }
-function startMenu(anchor, apps, go) {
+function startMenu(anchor, apps, go, other) {
   closeMenu();
-  const menu = h("div", { class: "menu", role: "menu" }, apps.map(a => h("button", { role: "menuitem", onclick: () => { closeMenu(); go(a); } }, a.name)));
+  const item = (label, run) => h("button", { role: "menuitem", onclick: () => { closeMenu(); run(); } }, label);
+  const menu = h("div", { class: "menu", role: "menu" }, apps.map(a => item(a.name, () => go(a))), other && h("hr"), other && item("Other folder…", other));
   document.body.append(menu);
   const r = anchor.getBoundingClientRect(), m = menu.getBoundingClientRect();
   menu.style.left = Math.max(6, Math.min(r.left, innerWidth - m.width - 6)) + "px";
